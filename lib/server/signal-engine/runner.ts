@@ -13,7 +13,9 @@ import mongoose from "mongoose";
 import { env } from "../config/env";
 import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { getKlinesRange } from "../services/binance.service";
-import { isTelegramConfigured, sendTelegramMessage } from "../services/telegram.service";
+import { replyWithAiCommentary } from "../services/ai-commentary.service";
+import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
+import { buildEngineSignalChart } from "./chart";
 import { SignalBook, applyDecisions, rawKey } from "./book";
 import { ENGINE_CONFIG, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
@@ -127,6 +129,22 @@ function isDuplicateKey(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { code?: number }).code === 11000;
 }
 
+/** Chart image + caption like Swing 1H; plain text if the chart or sendPhoto fails. Then the AI commentary reply. */
+async function sendSignal(group: Decision["group"], replyTo: number | null | undefined): Promise<number> {
+  const text = formatGroup(group);
+  let image: Buffer | null = null;
+  let messageId: number;
+  try {
+    image = await buildEngineSignalChart(group);
+    messageId = await sendTelegramPhoto(image, text, { replyTo });
+  } catch (error) {
+    console.error(`Engine chart ${group.symbol}:`, error instanceof Error ? error.message : error);
+    messageId = await sendTelegramMessage(text, { replyTo });
+  }
+  await replyWithAiCommentary(messageId, text, image, sendTelegramMessage);
+  return messageId;
+}
+
 async function persistDecisions(decisions: Decision[], created: Map<Decision, BookEntry>, errors: string[]): Promise<number> {
   const telegram = engineTelegramActive();
   let sent = 0;
@@ -158,9 +176,7 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
       if (d.status !== "send") continue;
       sent += 1;
       if (!telegram) continue;
-      const messageId = await sendTelegramMessage(formatGroup(d.group), {
-        replyTo: d.target?.kind === "watch" ? d.target.telegramMessageId : null,
-      });
+      const messageId = await sendSignal(d.group, d.target?.kind === "watch" ? d.target.telegramMessageId : null);
       await EngineSignal.updateOne({ _id: entry!.id }, { telegramMessageId: messageId });
     } catch (error) {
       if (isDuplicateKey(error)) continue;
