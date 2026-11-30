@@ -2,7 +2,7 @@
  * Data provider catalogue — what each source is, what it costs, where its key lives and whether
  * history exists for the backtest. Shown on the website (provider health panel).
  */
-export type ProviderId = "orderflow" | "orderbook" | "positioning" | "spotflow";
+export type ProviderId = "orderflow" | "orderbook" | "positioning" | "spotflow" | "usdtd";
 
 export interface ProviderInfo {
   id: ProviderId;
@@ -42,6 +42,13 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
     cost: "free",
     envKey: null,
     backtest: "yes — spot klines history",
+  },
+  usdtd: {
+    id: "usdtd",
+    label: "USDT dominance (CoinGecko)",
+    cost: "free",
+    envKey: null,
+    backtest: "no — live only; the market-breadth proxy is what the backtest uses",
   },
 };
 

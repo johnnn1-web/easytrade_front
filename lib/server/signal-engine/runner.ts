@@ -21,6 +21,7 @@ import { ENGINE_CONFIG, isSilentGroup, type EngineConfig, type StrategyName } fr
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
 import { buildMarketContext } from "./context";
+import { loadUsdtD } from "./providers/usdtd-live";
 import { loadProviderStatuses, saveMarketPositioning, saveMarketSpotflow, saveMarketState, saveProviderStatuses } from "./market-state";
 import type { Positioning } from "./positioning";
 import { loadBooks, pickBookSymbols } from "./providers/orderbook-live";
@@ -428,6 +429,11 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
   providers.report("orderflow", data.length > 0 && withTaker >= data.length * 0.9, `${withTaker}/${data.length} symbols with taker volume`);
   const ctx = buildMarketContext(data, cfg, now);
   if (!ctx.btc15m.length) errors.push("context: BTCUSDT missing from universe — cross-symbol strategies silent");
+  // Real USDT.D (live only): shown in messages and recorded as a factor. Failure = no USDT.D line.
+  ctx.usdtd = await loadUsdtD(providers, cfg, now).catch((e: unknown) => {
+    errors.push(`usdtd: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  });
   const evals = data.map((d) => evaluateSymbol(d, cfg, ctx));
 
   // A1 order book + A5 positioning: second pass for the watch set (fresh signals first).

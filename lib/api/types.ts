@@ -273,4 +273,18 @@ export interface EngineMarketState {
   }[];
   btcTrigger: { long: boolean; short: boolean; btc4hPct: number; closeVsEma20Pct: number } | null;
   rsWatchlist: EngineRsWatchEntry[];
+  /** Market breadth across the universe (USDT.D proxy). score −1 … +1. */
+  breadth: {
+    coins: number;
+    up1hPct: number;
+    up4hPct: number;
+    med1hPct: number;
+    med4hPct: number;
+    med24hPct: number;
+    aboveEmaPct: number;
+    score: number;
+  } | null;
+  /** Real USDT dominance (CoinGecko); changes in percentage points. */
+  usdtd: { value: number; chg1hPp: number | null; chg4hPp: number | null; time: number } | null;
+  usdtdHistory: { t: number; v: number }[];
 }

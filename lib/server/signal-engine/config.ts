@@ -394,6 +394,11 @@ export const ENGINE_CONFIG = {
      * a spot pair is remembered for `noSpotTtlMs` and gets no A4 factor.
      */
     spotflow: { enabled: true, baselineTtlMs: 30 * 60_000, windowTtlMs: 60_000, noSpotTtlMs: 24 * 3_600_000 },
+    /**
+     * Real USDT dominance (CoinGecko /global, free, no key) — live only, no history for the backtest.
+     * One call per `ttlMs`. A sample is kept every `sampleEveryMin` for `keepHours` (EngineMarketState) to get 1h / 4h change.
+     */
+    usdtd: { enabled: true, ttlMs: 60_000, sampleEveryMin: 5, keepHours: 48 },
   },
 
   /** Confidence points from the new data sources — factors only, never hard filters. */
@@ -489,7 +494,7 @@ export const ENGINE_CONFIG = {
   },
 
   /** Website/backtest "with vs without" table: boolean feature keys starting with these prefixes. */
-  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1"] as string[], minSignals: 10 },
+  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1", "mkt_with", "mkt_against", "mkt_late_long"] as string[], minSignals: 10 },
 
   // ───────────── Confluence ─────────────
   confluence: {
@@ -568,6 +573,24 @@ export const ENGINE_CONFIG = {
      * 2026-11-30 A/B: +0.14R/trade, PF 1.36 vs −0.05R for the rest. Factor `tgt_open_sky`.
      */
     openSkyPts: 8,
+  },
+
+  // ───────────── Market breadth (USDT.D proxy, breadth.ts) ─────────────
+  market: {
+    /** 1H EMA period for "% of coins above EMA". */
+    emaPeriod: 50,
+    /** Breadth needs at least this many coins (else null → no factor, no filter). */
+    minCoins: 10,
+    /** |mkt_align| ≥ this → `mkt_with` / `mkt_against` (score −1…+1; 0.4 ≈ 70% of coins up and above EMA). */
+    alignThreshold: 0.4,
+    /**
+     * Confidence points — signals are never blocked, only weighted. Defaults from the 2026-11-30 backtest (40 coins × 180d):
+     *   LONG while the market already pumped (mkt_align ≥ alignThreshold): −0.19R / −0.07R per trade in the two halves → minus.
+     *   Against the market: +0.03…+0.08R → small plus. With the market (shorts): flips with the BTC regime → 0.
+     */
+    points: { lateLong: -8, against: 3, with: 0 },
+    /** USDT.D change (percentage points over 4h) that counts as "rising" / "falling" in the message. */
+    usdtdMovePp: 0.05,
   },
 
   // ───────────── Dedup / cooldown ─────────────

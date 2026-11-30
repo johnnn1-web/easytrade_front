@@ -1,6 +1,7 @@
 import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type EngineConfig, type StrategyName } from "./config";
 import { plannedRisk, type LifecycleEvent, type TradePlan, type TradeState } from "./lifecycle";
 import { rewardRisk } from "./pipeline";
+import { marketLine } from "./breadth";
 import type { GroupedSignal } from "./types";
 
 function esc(text: string): string {
@@ -41,6 +42,7 @@ export function formatEntry(g: GroupedSignal): string {
     `R:R ≈ 1:${rr.toFixed(1)}`,
     `Valid for: ${validMin} min`,
     `Reasons: ${esc(g.reasons.slice(0, 8).join(", "))}`,
+    ...[marketLine(g.factors, ENGINE_CONFIG)].filter((x): x is string => x !== null).map(esc),
     `<i>${g.regime} · confidence ${g.confidence}</i>`,
   ].join("\n");
 }

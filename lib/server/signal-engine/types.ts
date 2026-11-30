@@ -89,6 +89,10 @@ export interface MarketContext {
   btc15m: Candle[];
   btcTrigger: BtcTriggerState | null;
   rsWatchlist: RsWatchEntry[];
+  /** Market breadth (USDT.D proxy); null when too few coins. */
+  breadth?: import("./breadth").Breadth | null;
+  /** Real USDT dominance (live only). */
+  usdtd?: import("./breadth").UsdtD | null;
 }
 
 export type FactorValue = number | boolean | string | null;

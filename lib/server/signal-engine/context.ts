@@ -6,10 +6,12 @@
  *   rsWatchlist  — symbols strong while BTC fell (long side) or weak while BTC rose (short side)
  *                  during the last `watchHours`. Rebuilt from candles each cycle, so it needs no
  *                  stored state and is identical in the backtest; live also saves a copy for the website.
+ *   breadth      — market-wide direction across the universe (USDT.D proxy), see breadth.ts
  */
 import { calculateEMA } from "../services/indicators.service";
 import type { Candle } from "../types/index";
 import type { EngineConfig } from "./config";
+import { computeBreadth } from "./breadth";
 import { findSwings, pctChange } from "./indicators";
 import type { BtcTriggerState, MarketContext, MarketData, RsWatchEntry } from "./types";
 
@@ -123,5 +125,6 @@ export function buildMarketContext(data: MarketData[], cfg: EngineConfig, now: n
     btc15m,
     btcTrigger: btc15m.length ? btcTriggerState(btc15m, cfg) : null,
     rsWatchlist: btc15m.length ? rsWatchlist(data, btc15m, cfg) : [],
+    breadth: computeBreadth(data, cfg),
   };
 }

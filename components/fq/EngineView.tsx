@@ -268,6 +268,69 @@ function RsWatchlistPanel() {
   );
 }
 
+const ppText = (x: number | null) => (x === null ? "—" : `${x >= 0 ? "+" : ""}${x.toFixed(2)} pp`);
+
+/** Tiny inline sparkline (no axes): the shape of USDT.D over the last 24h. */
+function Sparkline({ points }: { points: { t: number; v: number }[] }) {
+  if (points.length < 2) return null;
+  const W = 160;
+  const H = 36;
+  const t0 = points[0]!.t;
+  const t1 = points.at(-1)!.t;
+  const vs = points.map((p) => p.v);
+  const lo = Math.min(...vs);
+  const hi = Math.max(...vs);
+  const x = (t: number) => ((t - t0) / Math.max(1, t1 - t0)) * W;
+  const y = (v: number) => H - 2 - ((v - lo) / Math.max(1e-9, hi - lo)) * (H - 4);
+  const d = points.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+  const up = points.at(-1)!.v >= points[0]!.v;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-9 w-40" role="img" aria-label={`USDT.D 24h: ${lo.toFixed(2)}% – ${hi.toFixed(2)}%`}>
+      <path d={d} fill="none" strokeWidth={1.5} className={up ? "stroke-short" : "stroke-long"} />
+    </svg>
+  );
+}
+
+function MarketPanel() {
+  const market = useEngineMarket();
+  const m = market.data;
+  const b = m?.breadth;
+  const u = m?.usdtd;
+  const mood = !b ? null : b.score >= 0.4 ? { label: "Bozor keng o'smoqda", tone: "long" as const } : b.score <= -0.4 ? { label: "Bozor keng tushmoqda", tone: "short" as const } : { label: "Aralash / neytral", tone: "muted" as const };
+  return (
+    <Panel title="Bozor holati (USDT.D)" action={mood ? <Tag tone={mood.tone}>{mood.label}</Tag> : null}>
+      {market.isLoading ? (
+        <Skeleton className="h-16" />
+      ) : !b && !u ? (
+        <EmptyState icon={<Cpu className="size-4" />} title="Hali ma&apos;lumot yo&apos;q">Keyingi engine run&apos;dan keyin paydo bo&apos;ladi.</EmptyState>
+      ) : (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+            <Metric
+              label="USDT.D"
+              value={u ? `${u.value.toFixed(2)}%` : "—"}
+              hint={u ? `1h ${ppText(u.chg1hPp)} · 4h ${ppText(u.chg4hPp)}` : "CoinGecko javob bermadi"}
+              tone={u?.chg4hPp == null ? undefined : u.chg4hPp < 0 ? "long" : u.chg4hPp > 0 ? "short" : undefined}
+            />
+            <Metric label="O'sgan coinlar 1h" value={b ? `${b.up1hPct.toFixed(0)}%` : "—"} hint={b ? `median ${pctText(b.med1hPct)}` : undefined} />
+            <Metric label="O'sgan coinlar 4h" value={b ? `${b.up4hPct.toFixed(0)}%` : "—"} hint={b ? `median ${pctText(b.med4hPct)}` : undefined} tone={b ? (b.up4hPct >= 70 ? "long" : b.up4hPct <= 30 ? "short" : undefined) : undefined} />
+            <Metric label="EMA50 (1H) ustida" value={b ? `${b.aboveEmaPct.toFixed(0)}%` : "—"} hint={b ? `${b.coins} coin · 24h ${pctText(b.med24hPct)}` : undefined} />
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">USDT.D 24h</p>
+              {m && m.usdtdHistory.length >= 2 ? <Sparkline points={m.usdtdHistory} /> : <p className="mt-1 text-xs text-muted-foreground">yig&apos;ilmoqda…</p>}
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Signallar bloklanmaydi — har bir signal xabarida bozor qatori bor va ishonch (confidence) moslanadi: bozor allaqachon keng
+            o&apos;sganda LONG ishonchi pasayadi, bozorga qarshi setup biroz oshadi (180 kunlik backtest bo&apos;yicha, ballar config&apos;da).
+            USDT.D tushishi = coinlar o&apos;sishi.
+          </p>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 const HEALTH_TONE: Record<string, "long" | "warn" | "short" | "muted"> = { ok: "long", degraded: "warn", down: "short", disabled: "muted" };
 const HEALTH_LABEL: Record<string, string> = { ok: "OK", degraded: "degraded", down: "down", disabled: "o'chiq" };
 
@@ -576,6 +639,7 @@ export function EngineView() {
 
       {data && <StrategyTogglesPanel data={data} />}
       {data && <AgreementPanel data={data} />}
+      <MarketPanel />
       <RsWatchlistPanel />
       <ProvidersPanel />
       <OrderBookPanel />

@@ -16,6 +16,7 @@ import { detectRegime, strategiesFor, type RegimeInfo } from "./regime";
 import { STRATEGIES } from "./strategies";
 import { sign } from "./strategies/helpers";
 import { applyTargets } from "./targets";
+import { marketView } from "./breadth";
 import type { Decision, DecisionStatus, Direction, FactorValue, GroupedSignal, MarketContext, MarketData, Signal } from "./types";
 
 export interface SymbolEvaluation {
@@ -61,13 +62,14 @@ export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: Market
     } catch (error) {
       errors.push(`${data.symbol} ${name} targets: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const mkt = marketView(sig, ctx, cfg);
     const support = supportingFactors(sig, data, ind, cfg);
     const extra = dataFactors(sig, data, ind, cfg);
     signals.push({
       ...sig,
-      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points + (tgt?.factors.tgt_open_sky === true ? cfg.targets.openSkyPts : 0))),
-      reasons: [...sig.reasons, ...(tgt?.reasons ?? []), ...support.reasons, ...extra.reasons],
-      factors: { ...sig.factors, ...(tgt?.factors ?? {}), ...support.factors, ...extra.factors, tgt_blocked_note: tgt?.blocked ?? null },
+      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points + mkt.points + (tgt?.factors.tgt_open_sky === true ? cfg.targets.openSkyPts : 0))),
+      reasons: [...sig.reasons, ...(tgt?.reasons ?? []), ...mkt.reasons, ...support.reasons, ...extra.reasons],
+      factors: { ...sig.factors, ...(tgt?.factors ?? {}), ...mkt.factors, ...support.factors, ...extra.factors, tgt_blocked_note: tgt?.blocked ?? null },
     });
   }
 
