@@ -9,7 +9,6 @@ import { evaluateSignalOutcome, SIGNAL_MAX_BARS } from "./fq-strategy/outcome";
 import { runMomentumRebalance } from "./momentum.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows } from "./signal-quality.service";
-import { replyWithAiCommentary } from "./ai-commentary.service";
 import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
 import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS, runCheckerSignals } from "./signal-checker/telegram";
 import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, runMtfSignals, updatePendingMtf } from "./mtf-strategy/signals";
@@ -157,8 +156,6 @@ async function sendWithChart(symbol: string, text: string, chart: () => Promise<
     console.error(`Signal grafigi ${symbol}:`, error instanceof Error ? error.message : error);
     messageId = await sendTelegramMessage(full);
   }
-  // ChatGPT izohi — signalga reply (filtr emas; xato bo'lsa jim o'tadi).
-  await replyWithAiCommentary(messageId, full, image, sendTelegramMessage);
   return messageId;
 }
 

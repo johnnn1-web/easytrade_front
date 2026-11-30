@@ -13,7 +13,6 @@ import mongoose from "mongoose";
 import { env } from "../config/env";
 import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { getKlinesRange } from "../services/binance.service";
-import { replyWithAiCommentary } from "../services/ai-commentary.service";
 import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
 import { buildEngineSignalChart } from "./chart";
 import { SignalBook, applyDecisions, rawKey } from "./book";
@@ -165,7 +164,7 @@ function isDuplicateKey(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { code?: number }).code === 11000;
 }
 
-/** Chart image + caption like Swing 1H; plain text if the chart or sendPhoto fails. Then the AI commentary reply. */
+/** Chart image + caption like Swing 1H; plain text if the chart or sendPhoto fails. */
 async function sendSignal(group: Decision["group"], replyTo: number | null | undefined): Promise<number> {
   const text = formatGroup(group);
   // Photo captions are capped at 1024 visible chars: then the caption carries the levels and
@@ -181,7 +180,6 @@ async function sendSignal(group: Decision["group"], replyTo: number | null | und
     console.error(`Engine chart ${group.symbol}:`, error instanceof Error ? error.message : error);
     messageId = await sendTelegramMessage(text, { replyTo });
   }
-  await replyWithAiCommentary(messageId, text, image, sendTelegramMessage);
   return messageId;
 }
 

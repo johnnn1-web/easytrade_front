@@ -5,7 +5,6 @@ import { CHART_COLORS, renderSignalChart } from "./chart-image.service";
 import { runPool } from "./fq-scanner.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows, smcModelPasses, smcSignalProbability } from "./signal-quality.service";
-import { replyWithAiCommentary } from "./ai-commentary.service";
 import { SMC_CONFIG, computeSmcSeries, htfDirection, resolvePending, smcSetupAt, type SmcSetup } from "./smc/engine";
 import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
 import type { Candle, MarketType } from "../types/index";
@@ -93,7 +92,6 @@ async function sendSetup(
   probability: number | null,
 ): Promise<number> {
   const text = buildSmcMessage(symbol, setup, regime, probability);
-  let image: Buffer | null = null;
   let messageId: number;
   try {
     const long = setup.side === "long";
@@ -114,7 +112,6 @@ async function sendSetup(
       position: { entry: setup.entry, stopLoss: setup.stopLoss, target: setup.tp2, targetLabel: "TP2" },
       formatPrice: fmt,
     });
-    image = chart;
     // Caption ≤ 1024: sig'masa "Nega kirildi" reply bo'lib keladi (grafik yo'qolmaydi).
     const why = smcWhy(setup);
     if (visibleLength(text) > 1024) {
@@ -127,7 +124,6 @@ async function sendSetup(
     console.error(`SMC grafigi ${symbol}:`, error instanceof Error ? error.message : error);
     messageId = await sendTelegramMessage(text);
   }
-  await replyWithAiCommentary(messageId, text, image, sendTelegramMessage);
   return messageId;
 }
 
