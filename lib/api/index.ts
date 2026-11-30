@@ -4,3 +4,4 @@ export * from "./auth";
 export * from "./fq";
 export * from "./engine";
 export * from "./risk";
+export * from "./dex";

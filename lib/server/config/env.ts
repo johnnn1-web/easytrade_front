@@ -47,6 +47,10 @@ const envSchema = z.object({
   ENGINE_SIGNALS_ENABLED: boolFromEnv(true),
   /** Engine v2 → Telegram. Set "false" to only save signals to the DB (/engine page). */
   ENGINE_TELEGRAM_ENABLED: boolFromEnv(true),
+  /** DEX scanner (Solana, `lib/server/dex`): /api/dex/run does nothing when false. */
+  DEX_SIGNALS_ENABLED: boolFromEnv(true),
+  /** DEX scanner → Telegram (same chat as the engine). "false" = paper trades on /dex only. */
+  DEX_TELEGRAM_ENABLED: boolFromEnv(true),
   /** /api/signals/run ni himoyalaydi: `Authorization: Bearer <CRON_SECRET>`. */
   CRON_SECRET: z.string().min(16).optional(),
   /** true bo'lsa yangi foydalanuvchilar ro'yxatdan o'ta oladi (default: faqat birinchisi). */
