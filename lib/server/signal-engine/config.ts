@@ -624,8 +624,11 @@ export const ENGINE_CONFIG = {
 
   // ───────────── Risk manager (sits between anti-late and Telegram/DB) ─────────────
   risk: {
-    /** Master switch. false = the risk manager is skipped entirely (signals go out as before). */
-    enabled: true,
+    /**
+     * Master switch. false = the risk manager is skipped entirely (signals go out as before).
+     * Off since 2026-12-01 at the user's request: it blocked ~half of the signals (exposure caps, loss-streak pause).
+     */
+    enabled: false,
     /** Default on/off per filter. The website's Risk page overrides these (stored in MongoDB). */
     filters: {
       btcKillSwitch: true,
