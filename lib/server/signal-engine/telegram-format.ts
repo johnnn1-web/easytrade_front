@@ -2,6 +2,7 @@ import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type EngineConfig, type 
 import { plannedRisk, type LifecycleEvent, type TradePlan, type TradeState } from "./lifecycle";
 import { rewardRisk } from "./pipeline";
 import { marketLine } from "./breadth";
+import { formatExplanation, strategyWhy } from "./explain";
 import type { GroupedSignal } from "./types";
 
 function esc(text: string): string {
@@ -28,7 +29,8 @@ export function strategyList(names: StrategyName[], cfg: EngineConfig = ENGINE_C
  * Entry zone: 182.40 – 183.10
  * ...
  */
-export function formatEntry(g: GroupedSignal): string {
+/** Levels block (always fits a photo caption). */
+export function formatEntryCore(g: GroupedSignal): string {
   const p = g.primary;
   const long = g.direction === "long";
   const validMin = Math.max(1, Math.round((g.expiresAt - g.createdAt) / 60_000));
@@ -41,10 +43,23 @@ export function formatEntry(g: GroupedSignal): string {
     `TP1: <code>${fmtPrice(p.tp1!)}</code> | TP2: <code>${fmtPrice(p.tp2!)}</code>`,
     `R:R ≈ 1:${rr.toFixed(1)}`,
     `Valid for: ${validMin} min`,
-    `Reasons: ${esc(g.reasons.slice(0, 8).join(", "))}`,
     ...[marketLine(g.factors, ENGINE_CONFIG)].filter((x): x is string => x !== null).map(esc),
     `<i>${g.regime} · confidence ${g.confidence}</i>`,
   ].join("\n");
+}
+
+/** "Nega kirildi" block (why / confirmations / risks), Uzbek. */
+export function formatEntryWhy(g: GroupedSignal): string {
+  return formatExplanation(g, esc);
+}
+
+export function formatEntry(g: GroupedSignal): string {
+  return `${formatEntryCore(g)}\n\n${formatEntryWhy(g)}`;
+}
+
+/** Visible length of Telegram HTML (what the 1024-char caption limit counts). */
+export function visibleLength(html: string): number {
+  return html.replace(/<[^>]+>/g, "").replace(/&lt;|&gt;|&amp;/g, "x").length;
 }
 
 export function formatWatch(g: GroupedSignal): string {
@@ -66,6 +81,7 @@ export function formatUpgrade(g: GroupedSignal, added: StrategyName[]): string {
     `⬆️ <b>Confluence upgrade → Grade ${g.grade}</b>`,
     `+ ${esc(strategyList(added))}`,
     `Strategies: ${esc(strategyList(g.strategies))}`,
+    ...g.components.filter((c) => added.includes(c.strategy)).map((c) => `📌 ${esc(strategyWhy(c))}`),
   ].join("\n");
 }
 

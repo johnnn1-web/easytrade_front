@@ -32,7 +32,7 @@ import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
 import { liveConfig } from "./settings";
-import { formatGroup, formatUpdate, formatUpgrade, strategyList } from "./telegram-format";
+import { formatEntryCore, formatEntryWhy, formatGroup, formatUpdate, formatUpgrade, strategyList, visibleLength } from "./telegram-format";
 import type { BookEntry, Decision, Direction, Grade, Invalidation, SignalKind } from "./types";
 
 export interface EngineRunResult {
@@ -168,11 +168,15 @@ function isDuplicateKey(error: unknown): boolean {
 /** Chart image + caption like Swing 1H; plain text if the chart or sendPhoto fails. Then the AI commentary reply. */
 async function sendSignal(group: Decision["group"], replyTo: number | null | undefined): Promise<number> {
   const text = formatGroup(group);
+  // Photo captions are capped at 1024 visible chars: then the caption carries the levels and
+  // the "Nega kirildi" block follows as a reply.
+  const split = group.kind === "entry" && visibleLength(text) > 1024;
   let image: Buffer | null = null;
   let messageId: number;
   try {
     image = await buildEngineSignalChart(group);
-    messageId = await sendTelegramPhoto(image, text, { replyTo });
+    messageId = await sendTelegramPhoto(image, split ? formatEntryCore(group) : text, { replyTo });
+    if (split) await sendTelegramMessage(formatEntryWhy(group), { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
   } catch (error) {
     console.error(`Engine chart ${group.symbol}:`, error instanceof Error ? error.message : error);
     messageId = await sendTelegramMessage(text, { replyTo });

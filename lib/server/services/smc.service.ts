@@ -66,6 +66,8 @@ export function buildSmcMessage(
     `TP1:    <code>${fmt(setup.tp1)}</code>  (${pctFrom(setup.entry, setup.tp1)}) · ${r(setup.tp1)}R · eski ${long ? "cho'qqi" : "tub"}, 50% yopish, stop → BE`,
     `TP2:    <code>${fmt(setup.tp2)}</code>  (${pctFrom(setup.entry, setup.tp2)}) · ${r(setup.tp2)}R · Fib 1.272`,
     "",
+    smcWhy(setup),
+    "",
     `⏳ Order amal qiladi: ${days} kun yoki narx ${fmt(setup.invalidate)} dan o'tguncha (to'lmasa bekor)`,
     `Hajm: ${RISK_PCT}% risk → pozitsiya ≈ kapitalning <b>${notional.toFixed(0)}%</b>`,
   ];
@@ -74,6 +76,14 @@ export function buildSmcMessage(
   if (url) lines.push("", `<a href="${url}">Grafik →</a>`);
   return lines.join("\n");
 }
+
+/** "Nega kirildi" — the SMC rules that produced this setup, in plain words. */
+function smcWhy(setup: SmcSetup): string {
+  const long = setup.side === "long";
+  return `📌 <b>Nega kirildi:</b> 4H da struktura ${long ? "yuqoriga" : "pastga"} sindi (BOS) va 1D trend ham ${long ? "bullish" : "bearish"}. Kuchli impulsdan keyin narx odatda uning bir qismiga qaytadi — limit order impulsning ${SMC_CONFIG.entryFib} darajasida (OTE zona), stop impuls boshi ortida, TP1 eski ${long ? "cho'qqi" : "tub"}.`;
+}
+
+const visibleLength = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&lt;|&gt;|&amp;/g, "x").length;
 
 async function sendSetup(
   symbol: string,
@@ -105,7 +115,14 @@ async function sendSetup(
       formatPrice: fmt,
     });
     image = chart;
-    messageId = await sendTelegramPhoto(chart, text);
+    // Caption ≤ 1024: sig'masa "Nega kirildi" reply bo'lib keladi (grafik yo'qolmaydi).
+    const why = smcWhy(setup);
+    if (visibleLength(text) > 1024) {
+      messageId = await sendTelegramPhoto(chart, text.replace(`${why}\n\n`, ""));
+      await sendTelegramMessage(why, { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
+    } else {
+      messageId = await sendTelegramPhoto(chart, text);
+    }
   } catch (error) {
     console.error(`SMC grafigi ${symbol}:`, error instanceof Error ? error.message : error);
     messageId = await sendTelegramMessage(text);

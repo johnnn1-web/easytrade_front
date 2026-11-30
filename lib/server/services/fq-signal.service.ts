@@ -93,6 +93,24 @@ export function buildSignalMessage(coin: FqScanCoin, regime: string | null = nul
   return lines.join("\n");
 }
 
+/**
+ * "Nega kirildi" — strategiya checklistining BAJARILGAN bandlari (o'sha qoidalar signalni tanlagan) va
+ * signal shamidagi konfluenslar. Hech narsa o'ylab topilmaydi.
+ */
+export function buildSignalWhy(coin: FqScanCoin): string {
+  const passed = coin.checklist.filter((c) => c.passed);
+  const lines = ["📌 <b>Nega kirildi:</b>", ...passed.map((c) => `• ${escapeHtml(c.label)} — ${escapeHtml(c.detail)}`)];
+  if (coin.confluences.length) lines.push(`✅ <b>Konfluens:</b> ${escapeHtml(coin.confluences.join(" · "))}`);
+  const failed = coin.checklist.filter((c) => !c.passed);
+  if (failed.length) lines.push(`⚠️ <b>Bajarilmagan:</b> ${escapeHtml(failed.map((c) => c.label).join("; "))}`);
+  return lines.join("\n");
+}
+
+/** Telegram HTML ning ko'rinadigan uzunligi (caption ≤ 1024 cheklovi shuni sanaydi). */
+function visibleLength(html: string): number {
+  return html.replace(/<[^>]+>/g, "").replace(/&lt;|&gt;|&amp;/g, "x").length;
+}
+
 /** Swing signal grafigi: oxirgi ~90 ta sham (1H yoki 4H), EMA 20/50, kirish/stop/TP1/TP2. */
 const SWING_CHART_BARS = 90;
 export async function buildSwingSignalChart(coin: FqScanCoin): Promise<Buffer> {
@@ -125,18 +143,22 @@ export async function buildSwingSignalChart(coin: FqScanCoin): Promise<Buffer> {
 }
 
 /** Rasm + matn; rasm chizish yoki sendPhoto xato bersa — oddiy matn (signal yo'qolmaydi). */
-async function sendWithChart(symbol: string, text: string, chart: () => Promise<Buffer>): Promise<number> {
+async function sendWithChart(symbol: string, text: string, chart: () => Promise<Buffer>, why: string | null = null): Promise<number> {
+  const full = why ? `${text}\n\n${why}` : text;
+  // Caption ≤ 1024 belgi: sig'masa — rasmda darajalar, "Nega kirildi" reply bo'lib keladi.
+  const split = why !== null && visibleLength(full) > 1024;
   let image: Buffer | null = null;
   let messageId: number;
   try {
     image = await chart();
-    messageId = await sendTelegramPhoto(image, text);
+    messageId = await sendTelegramPhoto(image, split ? text : full);
+    if (split) await sendTelegramMessage(why!, { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
   } catch (error) {
     console.error(`Signal grafigi ${symbol}:`, error instanceof Error ? error.message : error);
-    messageId = await sendTelegramMessage(text);
+    messageId = await sendTelegramMessage(full);
   }
   // ChatGPT izohi — signalga reply (filtr emas; xato bo'lsa jim o'tadi).
-  await replyWithAiCommentary(messageId, text, image, sendTelegramMessage);
+  await replyWithAiCommentary(messageId, full, image, sendTelegramMessage);
   return messageId;
 }
 
@@ -313,7 +335,7 @@ async function runFqSignals(
 
     if (!telegramActive() || sent >= env.TELEGRAM_MAX_SIGNALS_PER_RUN || dailyLeft <= 0) continue;
     try {
-      const messageId = await sendWithChart(coin.symbol, buildSignalMessage(coin, regime.summary), () => buildSwingSignalChart(coin));
+      const messageId = await sendWithChart(coin.symbol, buildSignalMessage(coin, regime.summary), () => buildSwingSignalChart(coin), buildSignalWhy(coin));
       await FqSignal.updateOne({ _id: doc._id }, { telegramMessageId: messageId });
       sent += 1;
       dailyLeft -= 1;

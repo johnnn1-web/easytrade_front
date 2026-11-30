@@ -111,7 +111,7 @@ export function buildMtfMessage(r: MtfResult): string {
     "",
     `1H zona: ${fmt(zone.low!)} – ${fmt(zone.high!)}`,
     `${mark(c.trend_4h)} 4H  ${mark(c.zone_1h)} Zona  ${mark(c.sweep_1h)} Sweep  ${mark(c.trigger_5m)} 5m  ${mark(c.risk_reward_ok)} R:R ${r.rr}  ${mark(c.filters_ok)} Filtr`,
-    `<i>${escapeHtml(r.reason)}</i>`,
+    `📌 <b>Nega kirildi:</b> ${escapeHtml(r.reason)}`,
     `🚫 Bekor: ${escapeHtml(r.invalidation)}`,
   ];
   for (const w of r.warnings) lines.push(`⚠️ ${escapeHtml(w)}`);
