@@ -9,8 +9,8 @@
  *
  * Per signal: `mkt_align` = score × direction (+ = the market is moving with the trade). Signals are never
  * blocked: `market.points` only adjust confidence, and the Telegram message shows the market line.
- * Real USDT.D (CoinGecko, live only) is shown and recorded (`usdtd_*`) but gets no points until live data
- * proves it matters.
+ * Real USDT.D (CoinGecko live + our backfilled history): its 4h change aligned with the trade gets
+ * `market.usdtd` points (backtested on our 90-day history).
  */
 import type { Candle } from "../types/index";
 import type { EngineConfig } from "./config";
@@ -25,14 +25,6 @@ export interface UsdtD {
   chg1hPp: number | null;
   chg4hPp: number | null;
   time: number;
-}
-
-/** Change (percentage points) vs the last sample at or before `ago` ms back; null when history is too short (20 min slack). */
-export function changeSince(history: { t: number; v: number }[], value: number, now: number, ago: number): number | null {
-  const target = now - ago;
-  let best: { t: number; v: number } | null = null;
-  for (const s of history) if (s.t <= target && (!best || s.t > best.t)) best = s;
-  return best && target - best.t <= 20 * 60_000 ? value - best.v : null;
 }
 
 export interface Breadth {
@@ -115,15 +107,29 @@ export interface MarketView {
  */
 export function marketView(sig: Signal, ctx: MarketContext | undefined, cfg: EngineConfig): MarketView {
   const out: MarketView = { factors: {}, points: 0, reasons: [] };
+  const M = cfg.market;
   const u = ctx?.usdtd;
   if (u) {
     out.factors.usdtd = round(u.value, 3);
     out.factors.usdtd_chg_1h_pp = u.chg1hPp === null ? null : round(u.chg1hPp, 3);
     out.factors.usdtd_chg_4h_pp = u.chg4hPp === null ? null : round(u.chg4hPp, 3);
+    if (u.chg4hPp !== null) {
+      // + = USDT.D moving in the trade's favour (falling for a long, rising for a short).
+      const al = -sign(sig.direction) * u.chg4hPp;
+      out.factors.usdtd_align_4h = round(al, 3);
+      out.factors.usdtd_with = al >= M.usdtd.withPp;
+      out.factors.usdtd_against = al <= M.usdtd.againstPp;
+      if (al >= M.usdtd.withPp) {
+        out.points += M.usdtd.withPts;
+        out.reasons.push(`USDT.D ${u.chg4hPp < 0 ? "falling" : "rising"} in favour (4h ${u.chg4hPp >= 0 ? "+" : ""}${u.chg4hPp.toFixed(2)}pp)`);
+      } else if (al <= M.usdtd.againstPp) {
+        out.points += M.usdtd.againstPts;
+        out.reasons.push(`USDT.D ${u.chg4hPp < 0 ? "falling" : "rising"} against (4h ${u.chg4hPp >= 0 ? "+" : ""}${u.chg4hPp.toFixed(2)}pp)`);
+      }
+    }
   }
   const b = ctx?.breadth;
   if (!b) return out;
-  const M = cfg.market;
   const align = sign(sig.direction) * b.score;
   const withM = align >= M.alignThreshold;
   const against = align <= -M.alignThreshold;
@@ -140,7 +146,7 @@ export function marketView(sig: Signal, ctx: MarketContext | undefined, cfg: Eng
     mkt_late_long: lateLong,
     mkt_state: state,
   });
-  out.points = lateLong ? M.points.lateLong : withM ? M.points.with : against ? M.points.against : 0;
+  out.points += lateLong ? M.points.lateLong : withM ? M.points.with : against ? M.points.against : 0;
   if (lateLong) out.reasons.push(`Late long: ${b.up4hPct.toFixed(0)}% of coins already up 4h`);
   else if (withM) out.reasons.push("Market moving with the trade");
   else if (against) out.reasons.push("Counter-market setup");
@@ -158,7 +164,8 @@ export function marketLine(f: Record<string, FactorValue>, cfg: EngineConfig): s
   if (typeof f.usdtd === "number") {
     const c4 = typeof f.usdtd_chg_4h_pp === "number" ? f.usdtd_chg_4h_pp : null;
     const arrow = c4 === null ? "" : c4 <= -cfg.market.usdtdMovePp ? " ↓" : c4 >= cfg.market.usdtdMovePp ? " ↑" : " →";
-    parts.push(`USDT.D ${f.usdtd.toFixed(2)}%${arrow}${c4 === null ? "" : ` (4h ${c4 >= 0 ? "+" : ""}${c4.toFixed(2)})`}`);
+    const verdict = f.usdtd_with === true ? " ✅" : f.usdtd_against === true ? " ⚠️" : "";
+    parts.push(`USDT.D ${f.usdtd.toFixed(2)}%${arrow}${c4 === null ? "" : ` (4h ${c4 >= 0 ? "+" : ""}${c4.toFixed(2)})`}${verdict}`);
   }
   if (typeof f.mkt_up4h_pct === "number") parts.push(`${f.mkt_up4h_pct.toFixed(0)}% coins up 4h`);
   const STATE: Record<string, string> = {

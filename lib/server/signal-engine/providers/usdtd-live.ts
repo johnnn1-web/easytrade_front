@@ -1,10 +1,12 @@
 /**
- * Real USDT dominance from CoinGecko /global (free, no key). Live only. The 1h / 4h change comes from
- * the samples kept in EngineMarketState (`usdtdHistory`), one every `sampleEveryMin`.
+ * Real USDT dominance from CoinGecko /global (free, no key). Live only. Every `sampleEveryMin` the value is
+ * written to our own history (UsdtdPoint, src "live"); the 1h / 4h change is read from that history, which
+ * the backfill script pre-filled with approximate hourly points.
  */
 import type { EngineConfig } from "../config";
-import { changeSince, type UsdtD } from "../breadth";
-import { loadUsdtdHistory, saveUsdtdHistory } from "../market-state";
+import type { UsdtD } from "../breadth";
+import { loadUsdtdPoints, saveUsdtdLivePoint } from "../market-state";
+import { usdtdAt } from "../usdtd";
 import { getJson } from "./http";
 import { providerEnabled, type ProviderRun } from "./runtime";
 
@@ -23,11 +25,8 @@ export async function loadUsdtD(run: ProviderRun, cfg: EngineConfig, now: number
   });
   if (value === null) return null;
 
-  let history = await loadUsdtdHistory();
-  const lastT = history.at(-1)?.t ?? 0;
-  if (now - lastT >= P.sampleEveryMin * 60_000) {
-    history = [...history, { t: now, v: value }].filter((s) => s.t >= now - P.keepHours * 3_600_000);
-    await saveUsdtdHistory(history);
-  }
-  return { value, chg1hPp: changeSince(history, value, now, 3_600_000), chg4hPp: changeSince(history, value, now, 4 * 3_600_000), time: now };
+  const history = await loadUsdtdPoints(now - 5 * 3_600_000);
+  const lastLive = history.filter((p) => p.src === "live").at(-1)?.t ?? 0;
+  if (now - lastLive >= P.sampleEveryMin * 60_000) await saveUsdtdLivePoint(now, value);
+  return usdtdAt([...history.filter((p) => p.t < now), { t: now, v: value }], now) ?? { value, chg1hPp: null, chg4hPp: null, time: now };
 }

@@ -14,7 +14,9 @@
     "backtest:new": "tsx lib/server/scripts/new-strategy-backtest.ts",
     "backtest:data": "tsx lib/server/scripts/data-factor-backtest.ts",
     "backtest:targets": "tsx lib/server/scripts/targets-backtest.ts",
-    "backtest:market": "tsx lib/server/scripts/market-backtest.ts"
+    "backtest:market": "tsx lib/server/scripts/market-backtest.ts",
+    "backtest:usdtd": "tsx lib/server/scripts/usdtd-backtest.ts",
+    "usdtd:backfill": "tsx --env-file=.env.local lib/server/scripts/usdtd-backfill.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.110.0",

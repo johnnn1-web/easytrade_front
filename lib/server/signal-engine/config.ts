@@ -494,7 +494,7 @@ export const ENGINE_CONFIG = {
   },
 
   /** Website/backtest "with vs without" table: boolean feature keys starting with these prefixes. */
-  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1", "mkt_with", "mkt_against", "mkt_late_long"] as string[], minSignals: 10 },
+  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1", "mkt_with", "mkt_against", "mkt_late_long", "usdtd_with", "usdtd_against"] as string[], minSignals: 10 },
 
   // ───────────── Confluence ─────────────
   confluence: {
@@ -589,8 +589,14 @@ export const ENGINE_CONFIG = {
      *   Against the market: +0.03…+0.08R → small plus. With the market (shorts): flips with the BTC regime → 0.
      */
     points: { lateLong: -8, against: 3, with: 0 },
-    /** USDT.D change (percentage points over 4h) that counts as "rising" / "falling" in the message. */
-    usdtdMovePp: 0.05,
+    /** USDT.D change (percentage points over 4h) that counts as "rising" / "falling" in the message arrow. */
+    usdtdMovePp: 0.03,
+    /**
+     * Real USDT.D 4h change "aligned" with the trade (falling for a long, rising for a short), in pp.
+     * 2026-11-30 backtest on our USDT.D history (90d, 40 coins): top quintile (≥ +0.044) +0.107R / PF 1.24 in both
+     * halves; bottom quintile (≤ −0.026) −0.047R; LONG while USDT.D rises −0.157R / PF 0.73. 1h change: no pattern.
+     */
+    usdtd: { withPp: 0.04, againstPp: -0.03, withPts: 5, againstPts: -5 },
   },
 
   // ───────────── Dedup / cooldown ─────────────

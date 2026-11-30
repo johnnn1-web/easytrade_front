@@ -7,6 +7,7 @@
  */
 import { SignalBook, applyDecisions } from "../signal-engine/book";
 import { isSilentGroup, type EngineConfig } from "../signal-engine/config";
+import { usdtdAt, type UsdtdSample } from "../signal-engine/usdtd";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "../signal-engine/lifecycle";
 import { buildMarketContext } from "../signal-engine/context";
 import { decide, evaluateSymbol } from "../signal-engine/pipeline";
@@ -155,6 +156,8 @@ export function runEngineBacktest(
   cfg: EngineConfig,
   onProgress?: (pct: number) => void,
   riskOpts?: BacktestRiskOptions,
+  /** Our USDT.D history (usdtd.json); gives ctx.usdtd at each step like live. Absent → no usdtd_* factors. */
+  usdtd?: UsdtdSample[],
 ): EngineBacktestResult {
   const blocked: BacktestSignal[] = [];
   const pauseSteps: Record<string, number> = {};
@@ -207,6 +210,7 @@ export function runEngineBacktest(
     }
     // Cross-symbol context from the same closed-candle snapshots (live builds it identically).
     const ctx = buildMarketContext(snaps, cfg, t);
+    if (usdtd?.length) ctx.usdtd = usdtdAt(usdtd, t);
     const evals = [];
     for (const snap of snaps) {
       const ev = evaluateSymbol(snap, cfg, ctx);

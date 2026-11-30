@@ -5,7 +5,9 @@ import type { ImbalanceAt, Wall } from "./orderbook";
 import type { Positioning } from "./positioning";
 import type { SpotFlow } from "./spotflow";
 import type { ProviderStatus } from "./providers/runtime";
+import { UsdtdPointModel } from "../models/UsdtdPoint";
 import type { Breadth, UsdtD } from "./breadth";
+import type { UsdtdSample } from "./usdtd";
 import type { BtcTriggerState, MarketContext, RsWatchEntry } from "./types";
 
 const KEY = "engine";
@@ -19,18 +21,17 @@ export async function saveMarketState(ctx: MarketContext): Promise<void> {
   );
 }
 
-export interface UsdtdSample {
-  t: number;
-  v: number;
+export type UsdtdPointRecord = UsdtdSample & { src: "approx" | "live" };
+
+/** Our own USDT.D history (UsdtdPoint) from `since`, ascending. */
+export async function loadUsdtdPoints(since: number): Promise<UsdtdPointRecord[]> {
+  const docs = await UsdtdPointModel.find({ t: { $gte: new Date(since) } }).sort({ t: 1 }).lean();
+  return docs.map((d) => ({ t: d.t.getTime(), v: d.v, src: d.src as "approx" | "live" }));
 }
 
-export async function loadUsdtdHistory(): Promise<UsdtdSample[]> {
-  const doc = await EngineMarketStateModel.findOne({ key: KEY }).select({ usdtdHistory: 1 }).lean();
-  return ((doc?.usdtdHistory as UsdtdSample[] | undefined) ?? []).filter((s) => Number.isFinite(s?.t) && Number.isFinite(s?.v)).sort((a, b) => a.t - b.t);
-}
-
-export async function saveUsdtdHistory(history: UsdtdSample[]): Promise<void> {
-  await EngineMarketStateModel.updateOne({ key: KEY }, { $set: { usdtdHistory: history } }, { upsert: true });
+export async function saveUsdtdLivePoint(t: number, v: number): Promise<void> {
+  const minute = Math.floor(t / 60_000) * 60_000;
+  await UsdtdPointModel.updateOne({ t: new Date(minute) }, { $set: { v, src: "live" } }, { upsert: true });
 }
 
 export async function loadProviderStatuses(): Promise<ProviderStatus[]> {
@@ -133,6 +134,6 @@ export async function getMarketState(): Promise<MarketStateResponse> {
     rsWatchlist: ((doc?.rsWatchlist as RsWatchEntry[] | undefined) ?? []).filter((e) => e.expiresAt > now),
     breadth: (doc?.breadth as Breadth | null | undefined) ?? null,
     usdtd: (doc?.usdtd as UsdtD | null | undefined) ?? null,
-    usdtdHistory: ((doc?.usdtdHistory as UsdtdSample[] | undefined) ?? []).filter((s) => s.t >= now - 24 * 3_600_000),
+    usdtdHistory: (await loadUsdtdPoints(now - 24 * 3_600_000)).map(({ t, v }) => ({ t, v })),
   };
 }

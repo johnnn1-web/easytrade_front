@@ -322,8 +322,9 @@ function MarketPanel() {
           </div>
           <p className="text-xs text-muted-foreground">
             Signallar bloklanmaydi — har bir signal xabarida bozor qatori bor va ishonch (confidence) moslanadi: bozor allaqachon keng
-            o&apos;sganda LONG ishonchi pasayadi, bozorga qarshi setup biroz oshadi (180 kunlik backtest bo&apos;yicha, ballar config&apos;da).
-            USDT.D tushishi = coinlar o&apos;sishi.
+            o&apos;sganda LONG ishonchi pasayadi, bozorga qarshi setup biroz oshadi; USDT.D 4 soatda signal foydasiga harakatlansa (LONG uchun
+            tushsa, SHORT uchun ko&apos;tarilsa) ishonch oshadi, qarshi bo&apos;lsa pasayadi. Ballar backtest asosida, config&apos;da. USDT.D tarixi
+            o&apos;zimizniki: 90 kun backfill + har 5 daqiqada real qiymat (<code>/api/market/usdtd</code>).
           </p>
         </div>
       )}

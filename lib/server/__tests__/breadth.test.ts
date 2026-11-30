@@ -1,4 +1,5 @@
-import { breadthFactors, changeSince, computeBreadth, marketLine, marketView } from "../signal-engine/breadth";
+import { breadthFactors, computeBreadth, marketLine, marketView } from "../signal-engine/breadth";
+import { approxDominance, hourly, usdtdAt } from "../signal-engine/usdtd";
 import { ENGINE_CONFIG } from "../signal-engine/config";
 import type { MarketContext, MarketData, Signal } from "../signal-engine/types";
 import type { Candle } from "../types/index";
@@ -55,26 +56,39 @@ describe("marketView + marketLine", () => {
 
   it("never blocks, only weights: late long loses points, counter-market short gains", () => {
     const long = marketView({ direction: "long" } as Signal, pumped, ENGINE_CONFIG);
-    expect(long.points).toBe(ENGINE_CONFIG.market.points.lateLong);
     expect(long.factors.mkt_state).toBe("late_long");
+    // USDT.D −0.12pp/4h: favours the long (+5), against the short (−5).
+    expect(long.points).toBe(ENGINE_CONFIG.market.points.lateLong + ENGINE_CONFIG.market.usdtd.withPts);
     const short = marketView({ direction: "short" } as Signal, pumped, ENGINE_CONFIG);
-    expect(short.points).toBe(ENGINE_CONFIG.market.points.against);
+    expect(short.points).toBe(ENGINE_CONFIG.market.points.against + ENGINE_CONFIG.market.usdtd.againstPts);
+    expect(short.factors.usdtd_against).toBe(true);
     expect(short.factors.usdtd).toBeCloseTo(8.4, 6);
   });
 
   it("renders the Telegram market line", () => {
     const line = marketLine(marketView({ direction: "short" } as Signal, pumped, ENGINE_CONFIG).factors, ENGINE_CONFIG)!;
-    expect(line).toContain("USDT.D 8.40% ↓ (4h -0.12)");
+    expect(line).toContain("USDT.D 8.40% ↓ (4h -0.12) ⚠️");
     expect(line).toContain("85% coins up 4h");
     expect(line).toContain("counter-market");
     expect(marketLine({}, ENGINE_CONFIG)).toBeNull();
   });
 
-  it("changeSince picks the sample at/before the target within slack", () => {
-    const H = 3_600_000;
-    const hist = [{ t: 0, v: 8.5 }, { t: 3 * H, v: 8.45 }];
-    expect(changeSince(hist, 8.4, 4 * H, H)).toBeCloseTo(-0.05, 6);
-    expect(changeSince(hist, 8.4, 4 * H, 4 * H)).toBeCloseTo(-0.1, 6);
-    expect(changeSince(hist, 8.4, 10 * H, H)).toBeNull();
+});
+
+describe("usdtd helpers", () => {
+  const H = 3_600_000;
+  it("approximates dominance only on hours every coin has", () => {
+    const usdt = hourly([[0, 10], [H + 5, 10], [2 * H, 10]]);
+    const btc = hourly([[0, 90], [H, 40]]);
+    const s = approxDominance(usdt, [usdt, btc]);
+    expect(s).toEqual([{ t: 0, v: 10 }, { t: H, v: 20 }]);
+  });
+  it("usdtdAt gives value and 1h / 4h change", () => {
+    const s = Array.from({ length: 6 }, (_, i) => ({ t: i * H, v: 8.5 - i * 0.02 }));
+    const u = usdtdAt(s, 5 * H)!;
+    expect(u.value).toBeCloseTo(8.4, 6);
+    expect(u.chg1hPp).toBeCloseTo(-0.02, 6);
+    expect(u.chg4hPp).toBeCloseTo(-0.08, 6);
+    expect(usdtdAt(s, 20 * H)).toBeNull();
   });
 });
