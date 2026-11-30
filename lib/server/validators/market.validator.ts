@@ -46,7 +46,6 @@ export const signalCheckQuerySchema = z.object({
   news: flag.transform((value) => value ?? false),
   tradesToday: z.coerce.number().int().min(0).max(100).default(0),
   consecutiveLosses: z.coerce.number().int().min(0).max(100).default(0),
-  ai: flag.transform((value) => value ?? true),
 });
 
 export type SignalCheckQuery = z.infer<typeof signalCheckQuerySchema>;

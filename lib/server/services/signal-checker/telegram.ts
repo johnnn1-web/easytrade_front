@@ -6,7 +6,6 @@ import { getKlines } from "../binance.service";
 import { SMC_SYMBOLS } from "../smc.service";
 import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../telegram.service";
 import type { Candle } from "../../types/index";
-import { checkWithAi } from "./ai";
 import { runSignalCheck, type SignalCheckResponse } from "./index";
 
 /**
@@ -61,7 +60,7 @@ async function disciplineStats(): Promise<{ tradesToday: number; consecutiveLoss
 }
 
 export function buildCheckerMessage(check: SignalCheckResponse): string {
-  const { result: r, snapshot: s, ai } = check;
+  const { result: r, snapshot: s } = check;
   const long = r.decision === "LONG";
   const side = long ? s.long : s.short;
   const entry = r.entry!;
@@ -74,7 +73,7 @@ export function buildCheckerMessage(check: SignalCheckResponse): string {
   const lines = [
     `${long ? "🟢" : "🔴"} <b>${r.decision} · ${pair(s.symbol)}</b> — SMC 5M`,
     `📌 <b>Sweep → zona → 5m ${side.choch_5m ? "CHoCH" : "BOS"}</b> · ishonch: ${conf}`,
-    `<i>${escapeHtml(r.reason)}</i>`,
+    `📌 <b>Nega kirildi:</b> ${escapeHtml(r.reason)}`,
     "",
     `Kirish: <code>${fmt(entry)}</code>  (market)`,
     `Stop:   <code>${fmt(r.stop_loss!)}</code>  (${pctFrom(entry, r.stop_loss!)}) · sweep ${fmt(side.sweep!.extreme)} ortida`,
@@ -87,13 +86,6 @@ export function buildCheckerMessage(check: SignalCheckResponse): string {
   if (s.funding_rate_pct !== null) lines.push(`💸 Funding: ${s.funding_rate_pct}%`);
   for (const w of r.warnings) lines.push(`⚠️ ${escapeHtml(w)}`);
   lines.push("⚠️ Yangiliklar avtomatik tekshirilmaydi — kirishdan oldin kalendarni ko'ring");
-  if (ai) {
-    lines.push(
-      ai.decision === r.decision
-        ? `🤖 AI tasdiqladi: ${escapeHtml(ai.reason)}`
-        : `🤖 AI rozi emas (${ai.decision}): ${escapeHtml(ai.reason)}`,
-    );
-  }
   if (url) lines.push("", `<a href="${url}">Grafik →</a>`);
   return lines.join("\n");
 }
@@ -139,7 +131,6 @@ export async function runCheckerSignals(errors: string[]): Promise<{ scanned: nu
         newsWithin30min: false,
         tradesToday: discipline.tradesToday,
         consecutiveLosses: discipline.consecutiveLosses,
-        useAi: false,
       });
       return check.result.decision === "NO_TRADE" ? null : { symbol, check };
     } catch (error) {
@@ -190,9 +181,7 @@ export async function runCheckerSignals(errors: string[]): Promise<{ scanned: nu
 
     if (!telegramActive()) continue;
     try {
-      const ai = await checkWithAi(check.snapshot);
-      if (ai && ai.decision !== r.decision) r.warnings.push(`AI boshqa qaror berdi (${ai.decision}) — qoidalar natijasi ustun.`);
-      const messageId = await sendCheckerSignal({ ...check, ai, agree: ai ? ai.decision === r.decision : null }, candles);
+      const messageId = await sendCheckerSignal(check, candles);
       await FqSignal.updateOne({ _id: docId }, { telegramMessageId: messageId });
       sent += 1;
     } catch (error) {

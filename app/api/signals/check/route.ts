@@ -5,7 +5,7 @@ import {
   type SignalCheckQuery,
 } from "@/lib/server/validators/market.validator";
 
-/** GET /api/signals/check?symbol=BTC&news=0&tradesToday=0&consecutiveLosses=0&ai=1 */
+/** GET /api/signals/check?symbol=BTC&news=0&tradesToday=0&consecutiveLosses=0 */
 export const GET = createRouteHandler(
   async (ctx) => {
     const q = ctx.query as SignalCheckQuery;
@@ -14,7 +14,6 @@ export const GET = createRouteHandler(
         newsWithin30min: q.news,
         tradesToday: q.tradesToday,
         consecutiveLosses: q.consecutiveLosses,
-        useAi: q.ai,
       }),
     );
   },

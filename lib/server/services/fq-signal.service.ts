@@ -472,7 +472,7 @@ export async function sendTestTelegramMessage(): Promise<void> {
       "• SMC MTF — 4H trend → 1H FVG/OB + sweep → 5m CHoCH, retest limit (to'ldi / bekor xabari bilan)",
       "• Momentum portfeli — har dushanba long/short savat (market-neutral)",
       "Barcha signallar bozor rejimi (BTC / TOTAL3 / BTC.D) va yuqori timeframe bilan filtrlanadi.",
-      "SMC signallarida model ehtimoli ko'rsatiladi; har signalga AI izohi reply bo'lib keladi.",
+      "SMC signallarida model ehtimoli ko'rsatiladi; har signalda «Nega kirildi» izohi bor.",
       "Natijalar (TP/SL) asl xabarga reply sifatida keladi.",
     ].join("\n"),
   );

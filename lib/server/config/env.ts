@@ -47,9 +47,6 @@ const envSchema = z.object({
   ENGINE_SIGNALS_ENABLED: boolFromEnv(true),
   /** Engine v2 → Telegram. Set "false" to only save signals to the DB (/engine page). */
   ENGINE_TELEGRAM_ENABLED: boolFromEnv(true),
-  /** ChatGPT izohi: signal yuborilgach unga reply sifatida qisqa tahlil (filtr emas). Kalit bo'lmasa o'chiq. */
-  OPENAI_API_KEY: z.string().optional(),
-  OPENAI_MODEL: z.string().min(1).default("gpt-5.5"),
   /** /api/signals/run ni himoyalaydi: `Authorization: Bearer <CRON_SECRET>`. */
   CRON_SECRET: z.string().min(16).optional(),
   /** true bo'lsa yangi foydalanuvchilar ro'yxatdan o'ta oladi (default: faqat birinchisi). */
