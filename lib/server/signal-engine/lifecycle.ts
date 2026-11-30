@@ -1,18 +1,27 @@
 /**
  * Signal lifecycle on 5m candles — pure, shared by live updates and the backtest.
  *
- *   pending ──zone touched──▶ open ──TP1──▶ tp1 ──TP2──▶ tp2
- *      │                        │             └──BE───▶ be
- *      ├─expiry─▶ expired       ├──SL──▶ sl
+ *   pending ──zone touched──▶ open ──TP1──▶ tp1 ──TP2──────────▶ tp2
+ *      │                        │             ├──stop at entry──▶ be
+ *      ├─expiry─▶ expired       ├──SL──▶ sl   └──trailing stop──▶ trail
  *      └─invalidation─▶ invalidated   (open/tp1 past maxHoldHours → timeout)
  *
- * Conservative intrabar rule: when SL and TP are both inside one candle, SL wins.
+ * After TP1: `tp1ClosePct` of the position is closed, the stop moves to entry (+beOffsetR),
+ * then trails at (best extreme since TP1) ∓ trailAtrMult × ATR(15m), only in the profit direction.
+ * Results are for the WHOLE position: pct × TP1 R + (1 − pct) × exit R.
+ * 1R = PLANNED risk: |limit price − stop| (the zone edge the limit order sits at). For a normal fill
+ * that equals the fill-based risk. A candle that opens through the zone fills at the open (better
+ * price) but keeps the planned R unit, so a fill right next to the stop cannot turn fees or a stop
+ * into −100R (it loses at most −1R; the costs are also measured against the planned risk).
+ *
+ * Conservative intrabar rules: when SL and TP are both inside one candle, SL wins; the trailing
+ * stop is checked with the level known BEFORE the candle, then moved using that candle's extreme.
  */
 import type { Candle } from "../types/index";
 import type { EngineConfig } from "./config";
 import type { Direction, Invalidation } from "./types";
 
-export type TradeStatus = "pending" | "open" | "tp1" | "tp2" | "be" | "sl" | "expired" | "invalidated" | "timeout";
+export type TradeStatus = "pending" | "open" | "tp1" | "tp2" | "be" | "trail" | "sl" | "expired" | "invalidated" | "timeout";
 export type LifecycleEvent = Exclude<TradeStatus, "pending"> | "filled";
 
 export interface TradePlan {
@@ -25,6 +34,8 @@ export interface TradePlan {
   createdAt: number;
   expiresAt: number;
   invalidation: Invalidation | null;
+  /** ATR(15m) at signal time — trailing-stop distance unit. null/0 disables trailing for this trade. */
+  atr15m?: number | null;
 }
 
 export interface TradeState {
@@ -40,6 +51,10 @@ export interface TradeState {
   /** Max favorable / adverse excursion in R since fill. */
   mfeR: number;
   maeR: number;
+  /** Current protective stop (initial SL → entry after TP1 → trailing). */
+  stop: number | null;
+  /** Best price (high for long, low for short) since TP1. */
+  extreme: number | null;
   /** closeTime of the last processed 5m candle. */
   lastProcessed: number;
 }
@@ -55,8 +70,17 @@ export function initialState(plan: TradePlan): TradeState {
     costR: null,
     mfeR: 0,
     maeR: 0,
+    stop: plan.stopLoss,
+    extreme: null,
     lastProcessed: plan.createdAt,
   };
+}
+
+/** 1R in price: distance from the limit price (long: zone high, short: zone low) to the stop. */
+export function plannedRisk(plan: Pick<TradePlan, "direction" | "entryZoneLow" | "entryZoneHigh" | "stopLoss">): number {
+  const s = plan.direction === "long" ? 1 : -1;
+  const limit = s === 1 ? plan.entryZoneHigh : plan.entryZoneLow;
+  return s * (limit - plan.stopLoss);
 }
 
 export const isFinal = (s: TradeStatus) => !["pending", "open", "tp1"].includes(s);
@@ -102,8 +126,8 @@ export function advanceLifecycle(
         state.fillPrice = s === 1 ? Math.min(limit, c.open) : Math.max(limit, c.open);
         state.filledAt = c.openTime;
         state.status = "open";
-        const risk = s * (state.fillPrice - plan.stopLoss);
-        state.costR = risk > 0 ? ((cfg.backtest.roundTripCostPct / 100) * state.fillPrice) / risk : null;
+        const planned = plannedRisk(plan);
+        state.costR = planned > 0 ? ((cfg.backtest.roundTripCostPct / 100) * state.fillPrice) / planned : null;
         events.push("filled");
       } else {
         const inv = plan.invalidation;
@@ -122,8 +146,9 @@ export function advanceLifecycle(
     }
 
     const fill = state.fillPrice!;
-    const risk = s * (fill - plan.stopLoss);
-    if (!(risk > 0)) {
+    const risk = plannedRisk(plan);
+    // Filled at/beyond the stop (gap through the whole zone and the stop): conservative −1R.
+    if (!(risk > 0) || !(s * (fill - plan.stopLoss) > 0)) {
       close("sl", c.closeTime, -1);
       break;
     }
@@ -136,30 +161,47 @@ export function advanceLifecycle(
     const tp2R = r(plan.tp2);
     const pct = L.tp1ClosePct;
 
+    const beStop = fill + s * L.beOffsetR * risk;
+    const trailDist = L.trailEnabled && plan.atr15m && plan.atr15m > 0 ? L.trailAtrMult * plan.atr15m : null;
+    /** Moves the stop toward profit from the extreme since TP1 (never loosens it). */
+    const trail = () => {
+      if (trailDist === null || state.extreme === null) return;
+      const level = state.extreme - s * trailDist;
+      if (state.stop === null || s * (level - state.stop) > 0) state.stop = level;
+    };
+
     if (state.status === "open") {
       if (s * (adverse - plan.stopLoss) <= 0) {
-        close("sl", c.closeTime, -1);
+        close("sl", c.closeTime, r(plan.stopLoss)); // −1R for a fill at the limit; less after a better (gapped) fill
         break;
       }
       if (s * (favorable - plan.tp1) >= 0) {
         state.status = "tp1";
         state.tp1At = c.closeTime;
+        state.stop = beStop;
+        state.extreme = favorable;
         events.push("tp1");
         if (s * (favorable - plan.tp2) >= 0) {
           close("tp2", c.closeTime, pct * tp1R + (1 - pct) * tp2R);
           break;
         }
+        trail();
       }
     } else if (state.status === "tp1" && c.closeTime > state.tp1At!) {
-      const be = fill + s * L.beOffsetR * risk;
-      if (s * (adverse - be) <= 0) {
-        close("be", c.closeTime, pct * tp1R + (1 - pct) * L.beOffsetR);
+      if (state.stop === null || s * (state.stop - beStop) < 0) state.stop = beStop;
+      if (state.extreme === null) state.extreme = fill;
+      const stop = state.stop;
+      if (s * (adverse - stop) <= 0) {
+        const trailed = s * (stop - beStop) > 1e-12 * Math.abs(fill);
+        close(trailed ? "trail" : "be", c.closeTime, pct * tp1R + (1 - pct) * r(stop));
         break;
       }
       if (s * (favorable - plan.tp2) >= 0) {
         close("tp2", c.closeTime, pct * tp1R + (1 - pct) * tp2R);
         break;
       }
+      state.extreme = s === 1 ? Math.max(state.extreme, favorable) : Math.min(state.extreme, favorable);
+      trail();
     }
 
     state.lastProcessed = c.closeTime;

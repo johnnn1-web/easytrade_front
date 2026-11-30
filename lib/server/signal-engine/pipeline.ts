@@ -3,18 +3,20 @@
  *
  *   evaluateSymbol:  regime → strategies allowed for the regime (OR: each runs independently,
  *                    a silent strategy never blocks another) → HIGH_VOL stop widening →
- *                    supporting-factor points
- *   decide:          cooldown → R:R check → opposite-direction suppression → confluence grading
+ *                    structural targets / path check (targets.ts) → supporting-factor points
+ *   decide:          cooldown → path-blocked / R:R check → opposite-direction suppression → confluence grading
  *                    (merge into one group) → anti-late → hourly cap
  */
-import { STRATEGY_LABELS, type EngineConfig, type StrategyName } from "./config";
-import { gradeFor, rawKey, type SignalBook } from "./book";
+import { STRATEGY_LABELS, isSilentGroup, strategyCommon, type EngineConfig, type StrategyName } from "./config";
+import { gradeForGroup, rawKey, type SignalBook } from "./book";
+import { dataFactors } from "./data-factors";
 import { commonFactors, supportingFactors } from "./factors";
 import { computeIndicators, last } from "./indicators";
 import { detectRegime, strategiesFor, type RegimeInfo } from "./regime";
 import { STRATEGIES } from "./strategies";
 import { sign } from "./strategies/helpers";
-import type { Decision, DecisionStatus, Direction, FactorValue, GroupedSignal, MarketData, Signal } from "./types";
+import { applyTargets } from "./targets";
+import type { Decision, DecisionStatus, Direction, FactorValue, GroupedSignal, MarketContext, MarketData, Signal } from "./types";
 
 export interface SymbolEvaluation {
   symbol: string;
@@ -35,11 +37,11 @@ function widenStops(sig: Signal, mult: number): Signal {
   return { ...sig, stopLoss: scale(sig.stopLoss), tp1: scale(sig.tp1), tp2: scale(sig.tp2) };
 }
 
-export function evaluateSymbol(data: MarketData, cfg: EngineConfig): SymbolEvaluation {
+export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: MarketContext): SymbolEvaluation {
   const ind = computeIndicators(data, cfg);
   const regime = detectRegime(data.c4h, ind.h4, cfg);
   const ran = strategiesFor(regime.regime, cfg);
-  const input = { data, ind, regime: regime.regime, cfg };
+  const input = { data, ind, regime: regime.regime, cfg, ctx };
   const signals: Signal[] = [];
   const errors: string[] = [];
 
@@ -52,12 +54,20 @@ export function evaluateSymbol(data: MarketData, cfg: EngineConfig): SymbolEvalu
     }
     if (!sig) continue;
     if (regime.regime === "HIGH_VOL") sig = widenStops(sig, cfg.highVolStopMult);
+    let tgt: ReturnType<typeof applyTargets> | null = null;
+    try {
+      tgt = applyTargets(sig, data, ind, cfg);
+      sig = tgt.signal;
+    } catch (error) {
+      errors.push(`${data.symbol} ${name} targets: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const support = supportingFactors(sig, data, ind, cfg);
+    const extra = dataFactors(sig, data, ind, cfg);
     signals.push({
       ...sig,
-      confidence: Math.min(100, sig.confidence + support.points),
-      reasons: [...sig.reasons, ...support.reasons],
-      factors: { ...sig.factors, ...support.factors },
+      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points + (tgt?.factors.tgt_open_sky === true ? cfg.targets.openSkyPts : 0))),
+      reasons: [...sig.reasons, ...(tgt?.reasons ?? []), ...support.reasons, ...extra.reasons],
+      factors: { ...sig.factors, ...(tgt?.factors ?? {}), ...support.factors, ...extra.factors, tgt_blocked_note: tgt?.blocked ?? null },
     });
   }
 
@@ -120,7 +130,7 @@ function buildGroup(ev: SymbolEvaluation, comps: Signal[], cfg: EngineConfig, ex
     kind: primary.kind,
     regime: ev.regime.regime,
     strategies,
-    grade: gradeFor(strategies.length, cfg),
+    grade: gradeForGroup(strategies, cfg),
     confidence: Math.min(100, primary.confidence + cfg.confluence.extraStrategyPts * (strategies.length - 1)),
     primary,
     components: sorted,
@@ -152,6 +162,8 @@ export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number,
       const seen = book.seen.get(rawKey(sig));
       if (seen && !RETRYABLE.has(seen)) return false;
       if (book.inCooldown(ev.symbol, sig.strategy, sig.direction, sig.kind, now)) return false;
+      const perDay = strategyCommon(cfg, sig.strategy).maxPerSymbolPerDay;
+      if (perDay && book.countWithStrategySince(ev.symbol, sig.strategy, Math.floor(now / 86_400_000) * 86_400_000) >= perDay) return false;
       return true;
     });
     const isSeen = (sig: Signal) => book.seen.has(rawKey(sig));
@@ -161,7 +173,9 @@ export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number,
     for (const sig of fresh.filter((x) => x.kind === "entry")) {
       const rr = rewardRisk(sig);
       const cost = costInR(sig, cfg);
-      if (!(rr >= cfg.antiLate.minRR)) {
+      if (typeof sig.factors.tgt_blocked_note === "string") {
+        push({ status: "rejected_rr", group: buildGroup(ev, [sig], cfg), note: `path blocked: ${sig.factors.tgt_blocked_note} (< ${cfg.targets.pathFilter.minRoomR}R)` }, isSeen(sig));
+      } else if (!(rr >= cfg.antiLate.minRR)) {
         push({ status: "rejected_rr", group: buildGroup(ev, [sig], cfg), note: `R:R ${rr.toFixed(2)} < ${cfg.antiLate.minRR}` }, isSeen(sig));
       } else if (!(cost <= cfg.antiLate.maxCostR)) {
         push({ status: "rejected_rr", group: buildGroup(ev, [sig], cfg), note: `cost ${cost.toFixed(2)}R > ${cfg.antiLate.maxCostR}R (stop too tight)` }, isSeen(sig));
@@ -216,6 +230,7 @@ export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number,
     );
   let room = cfg.cooldown.maxPerHour - book.sentSince(now - 3_600_000);
   for (const d of sendable) {
+    if (isSilentGroup(cfg, d.group.strategies)) continue; // DB/stats only — no Telegram slot used
     if (room > 0) room -= 1;
     else {
       d.status = "capped" as DecisionStatus;

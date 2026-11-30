@@ -1,5 +1,5 @@
-import { STRATEGY_LABELS, type StrategyName } from "./config";
-import type { LifecycleEvent } from "./lifecycle";
+import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, type EngineConfig, type StrategyName } from "./config";
+import { plannedRisk, type LifecycleEvent, type TradePlan, type TradeState } from "./lifecycle";
 import { rewardRisk } from "./pipeline";
 import type { GroupedSignal } from "./types";
 
@@ -12,8 +12,13 @@ export function fmtPrice(price: number): string {
   return Number(price.toFixed(digits)).toLocaleString("en-US", { maximumFractionDigits: digits, useGrouping: false });
 }
 
-export function strategyList(names: StrategyName[]): string {
-  return names.map((n) => STRATEGY_LABELS[n]).join(" + ");
+/** "Session Breakout" → "🆕 Session Breakout" while the strategy has isNew: true. */
+export function strategyLabel(name: StrategyName, cfg: EngineConfig = ENGINE_CONFIG): string {
+  return isNewStrategy(cfg, name) ? `${cfg.newStrategies.tag} ${STRATEGY_LABELS[name]}` : STRATEGY_LABELS[name];
+}
+
+export function strategyList(names: StrategyName[], cfg: EngineConfig = ENGINE_CONFIG): string {
+  return names.map((n) => strategyLabel(n, cfg)).join(" + ");
 }
 
 /**
@@ -35,7 +40,7 @@ export function formatEntry(g: GroupedSignal): string {
     `TP1: <code>${fmtPrice(p.tp1!)}</code> | TP2: <code>${fmtPrice(p.tp2!)}</code>`,
     `R:R ≈ 1:${rr.toFixed(1)}`,
     `Valid for: ${validMin} min`,
-    `Reasons: ${esc(g.reasons.slice(0, 6).join(", "))}`,
+    `Reasons: ${esc(g.reasons.slice(0, 8).join(", "))}`,
     `<i>${g.regime} · confidence ${g.confidence}</i>`,
   ].join("\n");
 }
@@ -62,18 +67,59 @@ export function formatUpgrade(g: GroupedSignal, added: StrategyName[]): string {
   ].join("\n");
 }
 
-const UPDATE_TEXT: Partial<Record<LifecycleEvent, (r: number | null) => string>> = {
-  tp1: () => "✅ <b>TP1 hit</b> — 50% closed, stop → breakeven",
-  tp2: (r) => `🎯 <b>TP2 hit</b> — trade closed, ${r !== null ? `+${r.toFixed(2)}R` : ""}`,
-  be: (r) => `⚖️ <b>Closed at breakeven</b> — ${r !== null ? `+${r.toFixed(2)}R` : ""}`,
-  sl: () => "🛑 <b>SL hit</b> — −1R",
-  expired: () => "⌛ <b>EXPIRED</b> — entry zone not filled",
-  invalidated: () => "❌ <b>INVALIDATED</b> — setup broke before entry",
-  timeout: (r) => `⏱ <b>Closed (max hold time)</b> — ${r !== null ? `${r >= 0 ? "+" : ""}${r.toFixed(2)}R` : ""}`,
-};
+export interface UpdateContext {
+  symbol: string;
+  direction: string;
+  plan: TradePlan;
+  state: TradeState;
+  tp1ClosePct: number;
+}
 
-export function formatUpdate(event: LifecycleEvent, symbol: string, direction: string, resultR: number | null): string | null {
-  const build = UPDATE_TEXT[event];
-  if (!build) return null;
-  return `${build(resultR)}\n<i>${direction === "long" ? "LONG" : "SHORT"} · ${esc(symbol)}</i>`;
+const fmtR = (r: number) => `${r >= 0 ? "+" : "−"}${Math.abs(r).toFixed(2)} R`;
+
+/** R of the TP1 level from the actual fill, in planned-risk units (same as the lifecycle). */
+function tp1R(ctx: UpdateContext): number | null {
+  const fill = ctx.state.fillPrice;
+  if (fill === null) return null;
+  const s = ctx.direction === "long" ? 1 : -1;
+  const risk = plannedRisk(ctx.plan);
+  return risk > 0 ? (s * (ctx.plan.tp1 - fill)) / risk : null;
+}
+
+/** Reply text for one lifecycle event (sent as a reply to the original signal message). */
+export function formatUpdate(event: LifecycleEvent, ctx: UpdateContext): string | null {
+  const r = ctx.state.resultR;
+  const pct = Math.round(ctx.tp1ClosePct * 100);
+  const t1 = tp1R(ctx);
+  let text: string | null = null;
+  switch (event) {
+    case "filled":
+      text = `✅ <b>Entry filled</b> at <code>${ctx.state.fillPrice !== null ? fmtPrice(ctx.state.fillPrice) : "—"}</code>`;
+      break;
+    case "tp1":
+      text = `🎯 <b>TP1 hit</b> (${t1 !== null ? fmtR(t1) : "TP1"}). Close ${pct}%, move stop to breakeven`;
+      break;
+    case "tp2":
+      text = `🎯🎯 <b>TP2 hit</b> (${r !== null ? fmtR(r) : ""}). Signal closed`;
+      break;
+    case "trail":
+      text = `🔒 <b>Closed by trailing stop</b> (${r !== null ? fmtR(r) : ""})`;
+      break;
+    case "be":
+      text = `⚖️ <b>Closed at breakeven</b> (${r !== null ? fmtR(r) : ""} from TP1 part)`;
+      break;
+    case "sl":
+      text = `❌ <b>Stop loss</b> (${r !== null ? fmtR(r) : "−1 R"})`;
+      break;
+    case "expired":
+      text = "⌛ <b>Expired</b>, not filled";
+      break;
+    case "invalidated":
+      text = "❌ <b>Invalidated</b> — setup broke before entry";
+      break;
+    case "timeout":
+      text = `⏱ <b>Closed (max hold time)</b> (${r !== null ? fmtR(r) : ""})`;
+      break;
+  }
+  return text && `${text}\n<i>${ctx.direction === "long" ? "LONG" : "SHORT"} · ${esc(ctx.symbol)}</i>`;
 }

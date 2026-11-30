@@ -124,6 +124,175 @@ Units: **%** = percent (2 = 2%), **frac** = fraction (0.0005 = 0.05%), **ATR** =
 | `slAtr` / `entryZoneAtr` | 0.6 / 0.3 | SL beyond the level. Zone = level → level ± 0.3 ATR. |
 | `tp1RangeMult` / `tp2RangeMult` | 1 / 2 | Measured move: 1× / 2× range height. |
 
+## New strategies (Nov 2026)
+
+New strategies go through the same pipeline (regime routing → confluence → anti-late → risk → Telegram) and
+get the same trade management. While a strategy has `isNew: true`:
+- Telegram shows `🆕` before its name ("Strategies: Trend Pullback + 🆕 Session Breakout").
+- With `newStrategies.capOnlyNewAtC: true` (default), a group made **only** of new strategies is Grade C.
+  An old strategy joining (same group or a later confluence upgrade) grades normally.
+
+Turn any strategy (old or new) on/off instantly on `/engine` → "Strategiyalarni yoqish / o'chirish". The
+override is stored in Mongo (`EngineSettings`) and applied from the next cron run. The config value is the default.
+
+Quick estimate per new strategy: `npm run backtest:new -- --strategy <name> [--days 180] [--symbols …] [--risk]`.
+It runs old-only vs old + that strategy and prints the strategy's numbers, agreement with old strategies, and the engine delta.
+
+### common keys (any strategy block)
+| Key | Default | Meaning |
+|---|---|---|
+| `isNew` | true on new ones | 🆕 tag + Grade C cap (see above). Set to false once you trust it. |
+| `maxPerSymbolPerDay` | — | Sent signals per symbol per UTC day from this strategy (checked in `decide`). |
+| `newStrategies.capOnlyNewAtC` | true | Only-new-strategy signals capped at Grade C. |
+| `newStrategies.tag` | 🆕 | Prefix shown in Telegram. |
+
+### strategies.session_breakout (6)
+| Key | Default | Meaning |
+|---|---|---|
+| `maxPerSymbolPerDay` | 1 | One session signal per symbol per day (London and NY together). |
+| `asia.startHour` / `endHour` | 0 / 7 | Asia range = 15m bars opening in [00:00, 07:00) UTC. |
+| `london` / `newYork` | 7–9 / 13–15 | Breakout windows (UTC). The breakout candle must open inside one. |
+| `dstAdjust` / `dstShiftHours` | false / 1 | false = hours used all year as written. true = London/NY hours are summer times and shift 1h later while EU/US DST is off. Asia never shifts. |
+| `minRangeAtr1h` / `maxRangeAtr1h` | 0.5 / 2.5 | Skip the day if Asia height is outside 0.5–2.5 × ATR(14, 1H). |
+| `minAsiaBarsFrac` | 0.9 | Asia needs ≥ 90% of its 15m bars (data-gap guard). |
+| `volMult` / `volAvgPeriod` | 1.8 / 20 | Breakout candle volume > 1.8 × SMA20 of the bars before it. Must be the day's first close beyond the level. |
+| `confirmBars` | 2 | The next 2 candles must close outside. A close back inside = sweep → no signal (Liquidity Sweep's job). The signal is sent after these 2 candles. |
+| `zoneAtr` | 0.2 | Entry zone = Asia High ± 0.2 ATR(15m) (retest). Mirror at Asia Low. |
+| `slBufferAtr` | 0.1 | "Below retest" stop = zone low − 0.1 ATR(15m). The tighter of it and the Asia midpoint is used… |
+| `minSlAtr` / `minSlAtrTf` | 0.7 / 15m | …but never closer than 0.7 × ATR(15m) to the entry. `1h` was backtested: much worse (PF 0.51). |
+| `tp1R` / `tp2RangeMult` | 1 / 1 | TP1 = 1R. TP2 = breakout level ± 1 × Asia height. |
+| `validMin` | 60 | Unfilled zone expires after 60 min. |
+| `baseConfidence` / `volBonusMax` | 55 / 10 | Confidence 55 + up to 10 for volume above 1.8x. |
+
+Routing: TREND and RANGE (not HIGH_VOL). Note that many Asia ranges are tight. The stop is then small
+vs fees, so the existing `antiLate.maxCostR` filter rejects about 3 of 4 raw breakouts.
+
+### MarketContext (cross-symbol)
+`context.ts` builds one `MarketContext` per cycle from all symbols' closed-candle snapshots (live and
+backtest identical). Strategies get it as `input.ctx`. Live saves a copy to `EngineMarketState` for the website
+(`GET /api/engine/market`). BTCUSDT must be in the universe. If it isn't, cross-symbol strategies stay
+silent and the run result reports it.
+
+### strategies.relative_strength (7)
+| Key | Default | Meaning |
+|---|---|---|
+| `rsShortHours` / `rsLongHours` | 4 / 24 | RS = symbol % return − BTC % return over 4h and 24h (15m closes). |
+| `btcMovePct` / `rsMinPct` | 2 / 3 | Watchlist LONG when BTC 4h < −2% and RS 4h > +3%. SHORT: BTC 4h > +2% and RS 4h < −3%. |
+| `watchHours` | 12 | Entry stays 12h after the last 15m close where the condition held. Rebuilt from candles each cycle (no hidden state). |
+| `rsLongWeight` / `topN` | 0.5 / 3 | Score = RS 4h + 0.5 × RS 24h. Only the top 3 per side may trigger. |
+| `btcSwingPivot` / `btcSwingLookback` | 2 / 32 | BTC "higher low" = last 15m swing low (2-bar pivot) above the previous one, within 32 bars. Short: lower high. |
+| `btcEma` / `reclaimBars` | 20 / 4 | BTC closes above EMA20 after a close below it in the last 4 bars ("reclaim"). Short: closes below after being above. |
+| `rangeBars` | 16 | Symbol trigger: last 15m close breaks the high (low) of the previous 16 bars, and the previous close had not. |
+| `entryZoneAtr` | 0.3 | Limit zone from the trigger close back 0.3 ATR(15m). |
+| `slAtr` / `minSlAtr` | 0.2 / 0.7 | SL = range midpoint ∓ 0.2 ATR, at least 0.7 ATR(15m) from entry. *(Not in the spec; my choice.)* |
+| `tp1R` / `tp2R` | 1.2 / 2.5 | TPs in R. *(Not in the spec; my choice.)* |
+| `baseConfidence` / `rsBonusPerPct` / `rsBonusMax` | 55 / 2 / 10 | +2 per 1% of RS above 3%, max +10. |
+
+Routing: TREND, RANGE and HIGH_VOL. The website `/engine` shows the live watchlist and the BTC trigger state.
+
+## Data providers (Part A)
+
+`providers/registry.ts` lists every source: cost (free/paid), the env var holding its key, and what the backtest can use.
+`providers/runtime.ts` (`ProviderRun`) wraps every call: cache with TTL, retry with exponential backoff, a cooldown after
+HTTP 429/418 (honours Retry-After), and health per run. Health is **ok**, **degraded** (an error, stale data or a cached
+value served) or **down** (N failed runs in a row), plus **disabled**. Calls never throw. A failed or disabled provider
+returns null, and its factor is skipped: no points, no block. Error text has query strings stripped, so keys in URLs never
+reach logs or the DB. Health is saved each run (`EngineMarketState.providers`) and shown on `/engine`.
+
+`data-factors.ts` adds the new sources as **confidence points only** to every strategy's signals. Values are stored as
+`df_*` features on each signal row, and readable reasons go into Telegram ("Reasons: …", now up to 8).
+`npm run backtest:data` runs the engine with these factors off and on, and prints for every boolean `df_*` factor how
+signals did **with vs without** it. The same table is on `/engine` (from live rows).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.retries` / `backoffMs` | 2 / 400 | Retries per call; first delay 400 ms, doubling. |
+| `providers.rateLimitCooldownMs` | 120 000 | After 429/418 the provider is skipped for 2 min (or Retry-After). |
+| `providers.downAfterFailures` | 3 | Failed runs in a row → "down". |
+| `providers.staleMin` | 10 | No fresh data for 10 min → "degraded". |
+| `providers.<id>.enabled` | per source | Turn a source off. Paid sources also need their env key. |
+| `factorStats.prefixes` / `minSignals` | df_, sf_rsi_div, sf_cvd_div / 10 | Which boolean features get a with/without row. Edge is shown only with ≥ 10 closed trades per side. |
+
+### A2: order flow (`orderflow.ts`, `providers.orderflow`, `dataFactors.orderflow`) — free
+Klines carry taker **buy** volume, so delta = buy − (volume − buy) and CVD is its running sum. That is the exact
+aggTrades delta at candle resolution. It needs no WebSocket, costs no extra requests, and history exists (backtestable).
+1m CVD is added with Strategy 11, which monitors symbols close to a zone.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `absTf` / `absWindow` / `absLookback` | 5m / 3 / 48 | Absorption window = last 3 × 5m (15 min). Average from the 48 candles (4h) before it. |
+| `absMult` / `absMaxMoveAtr` | 3 / 0.3 | Aggressive buys (sells) > 3× average, the window's delta on that side, yet price moved < 0.3 ATR(15m) that way. The window range is the zone. Buy absorption = bearish, sell absorption = bullish. |
+| `divLookback` | 20 | Delta divergence (15m): new high (low) vs the last 20 bars without a new CVD high (low). |
+| `cvdTrendBars` | 4 | Stored `df_cvd_trend_15m` = delta of the last 4 bars ÷ their volume (−1…1). No points. |
+| `absorptionAlignedPts` / `absorptionOpposedPts` | +8 / −8 | Absorption on the trade's side / against it. |
+| `divergenceAlignedPts` / `divergenceOpposedPts` | +5 / −5 | Same for delta divergence. |
+
+First backtest (180d × 20 coins): absorption **against** the trade = 72 signals, avgR −0.38, PF 0.47 (vs −0.07
+without), a strong warning. Absorption with the trade: +0.10 R edge (43 trades). Delta divergence "aligned" did
+**worse** (−0.26 R edge, 100 trades), so its +5 is not supported yet.
+
+### A1: order book (`orderbook.ts`, `providers/orderbook-live.ts`, `providers.orderbook`, `dataFactors.orderbook`) — free
+REST depth snapshot (`/fapi/v1/depth`, 1000 levels, weight 20) once a minute for a **watch set**: symbols with a fresh raw
+signal, symbols with an active signal, then the top N by volume. After the first evaluation, those symbols get the book
+attached and are evaluated again, so book factors land on the same signal. Each snapshot is compared with the previous one
+(`EngineBookState`) to tell walls apart: **persists**, **eaten** (price traded through it) or **pulled** (vanished before
+price got there, a possible spoof). Changes are recorded compactly in `EngineWallEvent` (TTL). Raw books are not stored
+(storage). Limits of REST: minute resolution, so fast spoofs are invisible. For BTC, 1000 levels cover only about ±0.2%,
+so imbalance is measured over the covered range and flagged `partial` (`*` on the website). **Not backtestable**: walls are
+recorded from now on. Binance's next-day archive has ±1% depth only, which could back an imbalance backtest later.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.orderbook.depthLimit` | 1000 | Levels per side per snapshot. |
+| `providers.orderbook.maxSymbols` / `alwaysWatchTop` | 10 / 4 | Watch-set cap (≈ 200 weight/min). Top 4 by volume are always watched, for wall history. |
+| `providers.orderbook.ttlMs` | 50 000 | Snapshot cache (one per cron minute). |
+| `imbalanceRangesPct` / `imbalanceThreshold` | [0.5, 1] / 0.2 | (bid − ask) / (bid + ask) notional within ±0.5% / ±1%. Above +0.2 = bid imbalance (the first range is used for points). |
+| `bucketPct` / `wallMult` / `minWallUsd` | 0.05 / 5 / 100 000 | Levels grouped into 0.05% buckets. A wall = bucket > 5× the side's average and ≥ $100k. |
+| `maxWallsPerSide` / `wallMaxDistPct` | 5 / 2 | Strongest 5 walls per side within ±2% of mid. |
+| `persistMinFrac` | 0.5 | Same wall next minute with ≥ 50% of its size = persists. |
+| `imbalanceAlignedPts` / `imbalanceOpposedPts` | +3 / −3 | Any strategy. |
+| `prePumpImbalancePts` | +4 | Extra for Pre-Pump when the imbalance supports it. |
+| `wallAheadAtr` / `wallAheadPts` / `breakoutStrategies` | 1 / −6 / breakout types | Opposing wall within 1 ATR(15m) beyond the entry zone → −6 for Breakout Retest, Session Breakout, Relative Strength, Pre-Pump. |
+| `wallBehindAtr` / `wallBehindPts` | 0.5 / +4 | A persisting wall just behind the zone (support for a long). |
+| `sweepWallAtr` / `sweepWallPts` | 0.3 / +5 | Liquidity Sweep: the swept level (≈ stop) sits on a wall. |
+| `eventRetentionDays` | 30 | Wall events kept 30 days. |
+
+### A5: positioning (`positioning.ts`, `providers/positioning-live.ts`, `providers.positioning`, `dataFactors.positioning`) — free
+Three Binance ratios for the same watch set as the order book: **global long/short account ratio** (the crowd),
+**top-trader long/short position ratio**, and **taker buy/sell volume ratio**. Each current value (5m) is ranked against
+its last 30 days (2h points, 360 = what the endpoint returns). Top or bottom 10% = extreme. **Backtestable**: the same
+three ratios are in the data.binance.vision daily metrics archive (5m), cached under `.cache/backtest/positioning/`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.positioning.historyTtlMs` / `currentTtlMs` | 2h / 5 min | Cache for the 30-day history and the current point (6 calls per symbol per refresh; Binance allows ~1000 / 5 min). |
+| `windowDays` / `extremePct` / `minHistoryPoints` | 30 / 10 / 100 | Percentile window, extreme band, minimum history (else unknown → no factor). |
+| `contrarianStrategies` / `crowdAgainstPts` | Funding Squeeze, Liquidity Sweep / +6 | Crowd extreme on the **other** side (e.g. crowd very long while we short): contrarian fuel. |
+| `crowdWithPts` | −3 | Any strategy joining a crowd that is extreme on the **same** side. |
+| `momentumStrategies` / `takerWithPts` | breakout types / +3 | Taker flow extreme in the trade direction. |
+
+Stored per signal: `df_ls_global(_pct)`, `df_ls_top(_pct)`, `df_taker_ratio(_pct)`, and the flags `df_crowd_against`,
+`df_crowd_with`, `df_taker_extreme_with`, `df_top_traders_with`. The flags are in the with/without table.
+
+### A4: spot vs futures volume (`spotflow.ts`, `providers/spotflow-live.ts`, `providers.spotflow`, `dataFactors.spotflow`) — free
+USD volume (close × volume) of the futures contract vs the same coin's **spot** pair (1000PEPEUSDT → PEPEUSDT). Using USD
+makes contract sizes irrelevant. Futures normally trade about 8–11× spot. What matters is a change from that **normal**:
+`spike` = futures/spot ratio over the last hour ÷ its 7-day median. A move into the signal with spike ≥ 1.5 = **futures-driven**
+(leverage, less healthy). Spike ≤ 0.7 = **spot-driven** (real buying or selling, healthier). Coins without a spot pair get no
+factor. Live uses spot klines from api.binance.com (a separate weight budget from futures) for the watch set.
+**Backtestable**: spot kline history is cached under `.cache/backtest/spot/`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `providers.spotflow.baselineTtlMs` / `windowTtlMs` / `noSpotTtlMs` | 30 min / 1 min / 24h | Cache for the 1h baseline, the 15m window, and "no spot pair". |
+| `windowBars` / `baselineHours` / `minAlignedFrac` | 4 / 168 / 0.8 | Window = last 4 × 15m. Baseline = median hourly ratio over 7 days, needing ≥ 80% matching hours. |
+| `futuresSpike` / `spotSpike` | 1.5 / 0.7 | Spike thresholds for futures-driven / spot-driven. |
+| `minMovePct` | 0.5 | Only judged when the window moved ≥ 0.5% in the trade direction. |
+| `spotDrivenPts` / `futuresDrivenPts` | +4 / −4 | Any strategy. |
+| `prePumpSpotPts` | +3 | Extra for Pre-Pump on a spot-driven move. |
+
+Stored: `df_fut_spot_ratio`, `df_fut_spot_spike`, flags `df_spot_driven` / `df_futures_driven`.
+
 ### shared
 | Key | Default | Meaning |
 |---|---|---|
@@ -138,10 +307,76 @@ Units: **%** = percent (2 = 2%), **frac** = fraction (0.0005 = 0.05%), **ATR** =
 | `antiLate.maxCostR` | 0.25 | Skip if fees+slippage > 0.25R (stop too tight for the edge to survive costs). |
 | `cooldown.sameSetupHours` | 4 | Same symbol + strategy + direction silenced for 4h. |
 | `cooldown.maxPerHour` | 10 | Messages per rolling hour. Highest grade wins, ENTRY before WATCH. |
-| `lifecycle.tp1ClosePct` / `beOffsetR` | 0.5 / 0.1 | 50% closed at TP1, stop → entry + 0.1R. |
+| `lifecycle.tp1ClosePct` | 0.5 | Fraction closed at TP1. All results are whole-position R: `pct × TP1 R + (1 − pct) × exit R`. |
+| `lifecycle.beOffsetR` | 0 | After TP1 the stop moves to entry + this many R (0 = exactly the fill price). |
+| `lifecycle.trailEnabled` / `trailAtrMult` | true / 1.5 | After TP1: stop = best extreme since TP1 ∓ 1.5 × ATR(15m at signal time), moved only toward profit, never below breakeven. Exit → "trail" status. |
 | `lifecycle.maxHoldHours` | 48 | Filled trades still open after 48h are closed at market ("timeout"). |
 | `lifecycle.maxUpdatesPerRun` | 40 | Active signals updated per run (Binance load). |
 | `backtest.days` / `roundTripCostPct` | 180 / 0.12 | Backtest window and round-trip cost (also used by `maxCostR` and `netR` live). |
+
+## Structural targets + path check (`targets.ts`, config `targets.*`)
+
+Runs after each strategy, before the supporting factors. It never changes the entry zone or the stop.
+
+- **Levels ahead of the zone:** weekly H/L (3), daily H/L (2), equal H/L (2), unbroken 4H swings (2),
+  unbroken 1H swings (1), unmitigated 1H order blocks (1), round numbers (1), live book walls (1, live only).
+  Levels within `mergeAtr1h` × ATR(1H) merge. Two independent kinds add +1 (max 3). Swings that sit on a
+  daily or weekly H/L count once.
+- **`mode: "structure"`** (or per strategy via `byStrategy`): TP1 = first level between `tp1MinR` and `tp1MaxR`,
+  TP2 = first strength ≥ `tp2MinStrength` level beyond TP1 (≤ `tp2MaxR`). Both sit `frontRunAtr` × ATR(15m)
+  before the level. No level → the strategy's own TP. A close strong level after TP1 makes R:R small, so
+  `antiLate.minRR` rejects the signal.
+- **`pathFilter`:** a strength ≥ `minStrength` level closer than `minRoomR` → `rejected_rr` ("path blocked").
+- **Factors, recorded in every mode:** `tgt_room_r` / `tgt_room_src` (distance to the first strong level),
+  `tgt_room_lt1`, `tgt_path_blocked`, plus `tgt_tp1_src` / `tgt_tp2_src` / `tgt_tp1_r` / `tgt_tp2_r` in structure mode.
+- **A/B:** `npm run backtest:targets` runs fixed / fixed+path / structure / structure+path, splits the period into
+  halves, breaks results down per strategy, and shows outcome by room bucket.
+
+## Risk manager (`risk/`, config `risk.*`)
+
+```
+strategies → confluence → anti-late → hourly cap → RISK MANAGER → Telegram / DB
+```
+`risk/manager.ts` (pure) reviews every "send" decision and sets `decision.risk`: **allow**, **downgrade**
+(one grade), **replace** (cancels the weakest *unfilled* active signal, which gets a "🔁 Replaced by better setup" reply) or
+**block** (`decision = "risk_blocked"`, saved with `riskReason` / `riskNote`). `risk/state.ts` (pure) is
+the pause state machine. It produces the Telegram notices (paused / resumed / news heads-up / warnings
+in active signal threads). `risk/live.ts` is the Mongo/Binance glue. The backtest calls the same two pure functions.
+
+Blocked ENTRY signals are simulated in the background (`shadowStatus`, `shadowNetR`), so the Risk page
+and the backtest can show whether each filter saved R (negative would-be R) or cost R.
+If the risk layer throws, the engine **fails open** (signals still go out) and the error is in the run result.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `risk.enabled` | true | Master switch. false = risk manager skipped. |
+| `risk.filters.*` | all true | Default on/off per filter. The website Risk page overrides them (stored in `RiskState`). |
+| `risk.btc.liveInterval` / `liveCandles` | 1m / 30 | BTC candles fetched every run for the kill-switch (backtest uses 5m). |
+| `risk.btc.windowMin` | 15 | Sharp-move window: close vs window high (drop) / window low (pump). |
+| `risk.btc.dropPct` / `pumpPct` | 2.5 / 2.5 | Drop → block new LONGs; pump → block new SHORTs. |
+| `risk.btc.pauseMin` | 60 | Kill-switch length after the last detection (re-detection extends it). |
+| `risk.btc.atrPeriod` / `atrAvgPeriod` / `atrMult` | 14 / 50 / 2 | BTC 1H ATR(14) > 2 × SMA50 of ATR → extreme volatility. |
+| `risk.btc.extremeVolAllowedGrades` | ["A"] | Grades still allowed during extreme volatility. |
+| `risk.exposure.maxSameDirection` | 4 | Active (pending/open/tp1) entries in one direction. |
+| `risk.exposure.maxTotal` | 8 | Active entries in total. |
+| `risk.exposure.maxPerSector` | 2 | Active entries per sector (`risk/sectors.json`). |
+| `risk.exposure.limitUnknownSector` | false | Whether symbols not in sectors.json ("other") obey the sector limit. |
+| `risk.exposure.replaceWeaker` | true | At a limit, a strictly higher-grade newcomer replaces the weakest unfilled active signal. |
+| `risk.correlation.lookbackHours` | 168 | 1H returns over 7 days. |
+| `risk.correlation.threshold` | 0.85 | Pearson correlation counted as "correlated". |
+| `risk.correlation.blockAtCount` | 2 | Block when correlated with ≥ 2 active same-direction signals. |
+| `risk.correlation.downgradeAtCount` | 1 | Downgrade one grade when correlated with ≥ 1 (0 = off). |
+| `risk.correlation.minPoints` | 100 | Fewer overlapping hours → correlation unknown, not blocked. |
+| `risk.lossStreak.count` / `pauseMin` | 4 / 120 | 4 SL closes in a row → 2h pause from the last SL. |
+| `risk.news.beforeMin` / `afterMin` | 30 / 30 | No new signals from 30 min before to 30 min after an event. |
+| `risk.news.noticeMin` | 60 | "📅 CPI at 13:30 UTC — signals will pause 13:00–14:00" + warnings to active threads. |
+| `risk.news.feedEnabled` / `feedUrl` / `feedRefreshHours` | true / FF weekly JSON / 6 | Optional calendar feed. Manual events (events.json + website) always apply. |
+| `risk.news.feedCountries` / `feedKeywords` | USD / CPI, FOMC, NFP, PPI… | Feed events kept: High impact, these countries, title contains a keyword. |
+| `risk.shadow.enabled` / `maxUpdatesPerRun` | true / 20 | Background simulation of blocked signals. |
+
+Editable files: `risk/sectors.json` (symbol → sector), `risk/events.json` (manual events, UTC).
+Website `/risk`: status, active trades with current stop, blocked today, per-filter stats, filter toggles, event editor.
+`npm run backtest:engine` prints results without and with the risk layer side by side (`--no-risk` to skip).
 
 ## Data notes
 - OI: live = `/futures/data/openInterestHist` (15m). Backtest = data.binance.vision daily `metrics`

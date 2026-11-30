@@ -17,11 +17,21 @@ import { replyWithAiCommentary } from "../services/ai-commentary.service";
 import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
 import { buildEngineSignalChart } from "./chart";
 import { SignalBook, applyDecisions, rawKey } from "./book";
-import { ENGINE_CONFIG, type EngineConfig, type StrategyName } from "./config";
+import { ENGINE_CONFIG, isSilentGroup, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
-import { advanceLifecycle, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
+import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
+import { buildMarketContext } from "./context";
+import { loadProviderStatuses, saveMarketPositioning, saveMarketSpotflow, saveMarketState, saveProviderStatuses } from "./market-state";
+import type { Positioning } from "./positioning";
+import { loadBooks, pickBookSymbols } from "./providers/orderbook-live";
+import { loadPositioning } from "./providers/positioning-live";
+import { loadSpotflow } from "./providers/spotflow-live";
+import type { SpotFlow } from "./spotflow";
+import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
-import { formatGroup, formatUpdate, formatUpgrade } from "./telegram-format";
+import { runRiskLive, type LiveRiskResult } from "./risk/live";
+import { liveConfig } from "./settings";
+import { formatGroup, formatUpdate, formatUpgrade, strategyList } from "./telegram-format";
 import type { BookEntry, Decision, Direction, Grade, Invalidation, SignalKind } from "./types";
 
 export interface EngineRunResult {
@@ -33,6 +43,18 @@ export interface EngineRunResult {
   sent: number;
   telegram: boolean;
   updated: number;
+  /** Risk manager: reviewed / allowed / blocked by reason / downgraded / replaced, active pauses. */
+  risk: {
+    enabled: boolean;
+    reviewed: number;
+    allowed: number;
+    blocked: Record<string, number>;
+    downgraded: number;
+    replaced: number;
+    pauses: string[];
+    notices: number;
+  } | null;
+  shadowUpdated: number;
   errors: string[];
   ranAt: string;
   tookMs: number;
@@ -58,6 +80,7 @@ function toBookEntry(doc: EngineSignalDoc): BookEntry {
     expiresAt: doc.expiresAt.getTime(),
     status: doc.status,
     telegramMessageId: doc.telegramMessageId,
+    confidence: doc.confidence ?? 0,
   };
 }
 
@@ -121,7 +144,19 @@ function docFromDecision(d: Decision, id: string | null): Record<string, unknown
     expiresAt: new Date(g.expiresAt),
     status: sent ? (g.kind === "watch" ? "watch" : "pending") : d.status,
     lastProcessed: new Date(g.createdAt),
-    parentId: d.target ? new mongoose.Types.ObjectId(d.target.id) : null,
+    parentId: d.target && d.target.kind === "watch" ? new mongoose.Types.ObjectId(d.target.id) : null,
+    currentStop: p.stopLoss,
+    riskAction: d.risk?.action ?? null,
+    riskReason: d.risk?.reason ?? null,
+    riskNote: d.risk?.note ?? null,
+    originalGrade: d.risk?.originalGrade ?? null,
+    replacedId: d.risk?.replaced ? new mongoose.Types.ObjectId(d.risk.replaced.id) : null,
+    history: [
+      { status: d.status, at: new Date(g.createdAt), note: d.note ?? null },
+      ...(d.risk && d.risk.action !== "allow" && d.status === "send"
+        ? [{ status: `risk_${d.risk.action}`, at: new Date(g.createdAt), note: d.risk.note }]
+        : []),
+    ],
   };
 }
 
@@ -145,7 +180,7 @@ async function sendSignal(group: Decision["group"], replyTo: number | null | und
   return messageId;
 }
 
-async function persistDecisions(decisions: Decision[], created: Map<Decision, BookEntry>, errors: string[]): Promise<number> {
+async function persistDecisions(decisions: Decision[], created: Map<Decision, BookEntry>, cfg: EngineConfig, errors: string[]): Promise<number> {
   const telegram = engineTelegramActive();
   let sent = 0;
 
@@ -164,6 +199,12 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
         );
         if (doc?.telegramMessageId && telegram) {
           await sendTelegramMessage(formatUpgrade(d.group, added), { replyTo: doc.telegramMessageId });
+        } else if (doc && !doc.telegramMessageId && telegram && !isSilentGroup(cfg, d.group.strategies)) {
+          // A silent group just got a Telegram strategy → first message for it, with the levels being tracked.
+          const tracked = { entryZoneLow: doc.entryZoneLow, entryZoneHigh: doc.entryZoneHigh, stopLoss: doc.stopLoss, tp1: doc.tp1, tp2: doc.tp2 };
+          const group = { ...d.group, primary: { ...d.group.primary, ...(tracked as Partial<typeof d.group.primary>) } };
+          const messageId = await sendSignal(group, null);
+          await EngineSignal.updateOne({ _id: d.target.id }, { telegramMessageId: messageId });
         }
         continue;
       }
@@ -173,7 +214,9 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
       if (d.target?.kind === "watch" && d.status === "send") {
         await EngineSignal.updateOne({ _id: d.target.id }, { status: "upgraded" });
       }
+      if (d.status === "send" && d.risk?.replaced) await markReplaced(d, entry!, telegram);
       if (d.status !== "send") continue;
+      if (isSilentGroup(cfg, d.group.strategies)) continue; // 🔇 DB + stats only
       sent += 1;
       if (!telegram) continue;
       const messageId = await sendSignal(d.group, d.target?.kind === "watch" ? d.target.telegramMessageId : null);
@@ -184,6 +227,30 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
     }
   }
   return sent;
+}
+
+/** Risk-manager replacement: cancel the weaker pending signal and reply in its thread. */
+async function markReplaced(d: Decision, entry: BookEntry, telegram: boolean): Promise<void> {
+  const victim = d.risk!.replaced!;
+  const old = await EngineSignal.findOneAndUpdate(
+    { _id: victim.id, status: "pending" },
+    {
+      status: "replaced",
+      closedAt: new Date(d.group.createdAt),
+      replacedId: new mongoose.Types.ObjectId(entry.id),
+      riskAction: "replaced",
+      riskNote: `replaced by ${d.group.symbol} ${d.group.direction} grade ${d.group.grade}`,
+      $push: { history: { status: "replaced", at: new Date(d.group.createdAt), note: `by ${d.group.symbol} grade ${d.group.grade}` } },
+    },
+    { new: true },
+  );
+  if (telegram && old?.telegramMessageId) {
+    const g = d.group;
+    await sendTelegramMessage(
+      `🔁 <b>Replaced by better setup</b> — ${g.direction === "long" ? "LONG" : "SHORT"} ${g.symbol} (Grade ${g.grade}: ${strategyList(g.strategies)})\nThis signal is cancelled (was not filled).`,
+      { replyTo: old.telegramMessageId },
+    );
+  }
 }
 
 // ───────────── lifecycle updates ─────────────
@@ -201,6 +268,7 @@ export function planFromDoc(doc: EngineSignalDoc): TradePlan {
     createdAt: doc.createdAt.getTime(),
     expiresAt: doc.expiresAt.getTime(),
     invalidation: (doc.invalidation as Invalidation | null) ?? null,
+    atr15m: doc.atr15m ?? null,
   };
 }
 
@@ -215,8 +283,73 @@ function stateFromDoc(doc: EngineSignalDoc): TradeState {
     costR: doc.costR ?? null,
     mfeR: doc.mfeR ?? 0,
     maeR: doc.maeR ?? 0,
+    // Rows from before trade management: stop is the SL, or entry once TP1 was hit.
+    stop: doc.currentStop ?? (doc.status === "tp1" && doc.fillPrice != null ? doc.fillPrice : doc.stopLoss ?? null),
+    extreme: doc.extremeSinceTp1 ?? null,
     lastProcessed: (doc.lastProcessed ?? doc.createdAt).getTime(),
   };
+}
+
+function stateUpdate(state: TradeState): Record<string, unknown> {
+  return {
+    status: state.status,
+    fillPrice: state.fillPrice,
+    filledAt: state.filledAt ? new Date(state.filledAt) : null,
+    tp1At: state.tp1At ? new Date(state.tp1At) : null,
+    closedAt: state.closedAt ? new Date(state.closedAt) : null,
+    resultR: state.resultR,
+    netR: isFinal(state.status) ? netR(state) : null,
+    costR: state.costR,
+    mfeR: state.mfeR,
+    maeR: state.maeR,
+    hitTp1: state.tp1At !== null,
+    currentStop: state.stop,
+    extremeSinceTp1: state.extreme,
+    lastProcessed: new Date(state.lastProcessed),
+  };
+}
+
+async function candlesFor(doc: EngineSignalDoc, plan: TradePlan, prev: TradeState, now: number) {
+  const candles = (await getKlinesRange(doc.symbol, "5m", prev.lastProcessed + 1, now, "futures")).filter((c) => c.closeTime <= now);
+  let inv: Awaited<ReturnType<typeof getKlinesRange>> = [];
+  if (prev.status === "pending" && plan.invalidation) {
+    const tf = plan.invalidation.timeframe;
+    inv = (await getKlinesRange(doc.symbol, tf, prev.lastProcessed - TF_MS[tf], now, "futures")).filter((c) => c.closeTime <= now);
+  }
+  return { candles, inv };
+}
+
+/**
+ * Background simulation of risk-blocked ENTRY signals — same lifecycle, no Telegram.
+ * Stored in shadowState / shadowStatus / shadowNetR so the Risk page can show what each filter cost or saved.
+ */
+async function updateShadows(cfg: EngineConfig, now: number, errors: string[]): Promise<number> {
+  if (!cfg.risk.shadow.enabled) return 0;
+  const docs = await EngineSignal.find({
+    decision: "risk_blocked",
+    kind: "entry",
+    stopLoss: { $ne: null },
+    $or: [{ shadowStatus: null }, { shadowStatus: { $in: ["pending", "open", "tp1"] } }],
+  })
+    .sort({ "shadowState.lastProcessed": 1, createdAt: 1 })
+    .limit(cfg.risk.shadow.maxUpdatesPerRun);
+  let updated = 0;
+  for (const doc of docs) {
+    try {
+      const plan = planFromDoc(doc);
+      const prev: TradeState = (doc.shadowState as TradeState | null) ?? initialState(plan);
+      const { candles, inv } = await candlesFor(doc, plan, prev, now);
+      const { state } = advanceLifecycle(plan, prev, candles, inv, cfg);
+      await EngineSignal.updateOne(
+        { _id: doc._id },
+        { shadowState: state, shadowStatus: state.status, shadowNetR: isFinal(state.status) ? netR(state) : null },
+      );
+      updated += 1;
+    } catch (error) {
+      errors.push(`shadow ${doc.symbol}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return updated;
 }
 
 async function updateActive(cfg: EngineConfig, now: number, errors: string[]): Promise<number> {
@@ -238,37 +371,28 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
     try {
       const plan = planFromDoc(doc);
       const prev = stateFromDoc(doc);
-      const candles = (await getKlinesRange(doc.symbol, "5m", prev.lastProcessed + 1, now, "futures")).filter((c) => c.closeTime <= now);
-      let inv: Awaited<ReturnType<typeof getKlinesRange>> = [];
-      if (prev.status === "pending" && plan.invalidation) {
-        const tf = plan.invalidation.timeframe;
-        inv = (await getKlinesRange(doc.symbol, tf, prev.lastProcessed - TF_MS[tf], now, "futures")).filter((c) => c.closeTime <= now);
-      }
+      const { candles, inv } = await candlesFor(doc, plan, prev, now);
       const { state, events } = advanceLifecycle(plan, prev, candles, inv, cfg);
       if (state.lastProcessed === prev.lastProcessed && !events.length) continue;
 
+      const at = new Date(Math.min(now, state.closedAt ?? state.lastProcessed));
+      const history: { status: string; at: Date; note: string | null }[] = events.map((event) => ({
+        status: event,
+        at: event === "filled" && state.filledAt ? new Date(state.filledAt) : event === "tp1" && state.tp1At ? new Date(state.tp1At) : at,
+        note: event === "filled" ? `fill ${state.fillPrice}` : isFinal(state.status) && event === state.status ? `${state.resultR?.toFixed(3)} R gross` : null,
+      }));
+      if (state.status === "tp1" && prev.status === "tp1" && state.stop !== prev.stop && state.stop !== null) {
+        history.push({ status: "stop_moved", at, note: `stop ${state.stop}` });
+      }
       await EngineSignal.updateOne(
         { _id: doc._id },
-        {
-          status: state.status,
-          fillPrice: state.fillPrice,
-          filledAt: state.filledAt ? new Date(state.filledAt) : null,
-          tp1At: state.tp1At ? new Date(state.tp1At) : null,
-          closedAt: state.closedAt ? new Date(state.closedAt) : null,
-          resultR: state.resultR,
-          netR: isFinal(state.status) ? netR(state) : null,
-          costR: state.costR,
-          mfeR: state.mfeR,
-          maeR: state.maeR,
-          hitTp1: state.tp1At !== null,
-          lastProcessed: new Date(state.lastProcessed),
-        },
+        { $set: stateUpdate(state), ...(history.length ? { $push: { history: { $each: history } } } : {}) },
       );
       updated += 1;
 
       if (telegram && doc.telegramMessageId) {
         for (const event of events) {
-          const text = formatUpdate(event, doc.symbol, doc.direction, isFinal(state.status) ? state.resultR : null);
+          const text = formatUpdate(event, { symbol: doc.symbol, direction: doc.direction, plan, state, tp1ClosePct: cfg.lifecycle.tp1ClosePct });
           if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId });
         }
       }
@@ -281,9 +405,14 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
 
 // ───────────── cycle ─────────────
 
-export async function runEngineCycle(cfg: EngineConfig = ENGINE_CONFIG, now: number = Date.now()): Promise<EngineRunResult> {
+export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now: number = Date.now()): Promise<EngineRunResult> {
   const started = Date.now();
   const errors: string[] = [];
+  // Website strategy toggles (fail open to the config file).
+  const cfg = await liveConfig(baseCfg).catch((e: unknown) => {
+    errors.push(`settings: ${e instanceof Error ? e.message : String(e)}`);
+    return baseCfg;
+  });
   if (!indexesSynced) {
     indexesSynced = true;
     await EngineSignal.syncIndexes().catch((e: unknown) => errors.push(`indexes: ${e instanceof Error ? e.message : String(e)}`));
@@ -293,14 +422,77 @@ export async function runEngineCycle(cfg: EngineConfig = ENGINE_CONFIG, now: num
   const { data, errors: dataErrors } = await loadLiveMarketData(universe, cfg, now);
   errors.push(...dataErrors);
 
-  const evals = data.map((d) => evaluateSymbol(d, cfg));
+  const providers = new ProviderRun(cfg, now);
+  // A2 order flow is derived from kline taker volume: healthy when (almost) every symbol has it.
+  const withTaker = data.filter((d) => d.c15m.at(-1)?.takerBuyVolume !== undefined).length;
+  providers.report("orderflow", data.length > 0 && withTaker >= data.length * 0.9, `${withTaker}/${data.length} symbols with taker volume`);
+  const ctx = buildMarketContext(data, cfg, now);
+  if (!ctx.btc15m.length) errors.push("context: BTCUSDT missing from universe — cross-symbol strategies silent");
+  const evals = data.map((d) => evaluateSymbol(d, cfg, ctx));
+
+  // A1 order book + A5 positioning: second pass for the watch set (fresh signals first).
+  // Missing data = those factors are skipped for that symbol.
+  let marketPositioning: (Positioning & { symbol: string })[] = [];
+  let marketSpotflow: { symbol: string; flow: SpotFlow | null }[] = [];
+  try {
+    const activeSymbols = (await EngineSignal.distinct("symbol", { sent: true, status: { $in: ["pending", "open", "tp1"] } })) as string[];
+    const watch = pickBookSymbols(evals.filter((e) => e.signals.length).map((e) => e.symbol), activeSymbols, data.map((d) => d.symbol), cfg);
+    const fail = <T,>(name: string) => (e: unknown) => {
+      errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
+      return new Map<string, T>();
+    };
+    const [books, positioning, spotflow] = await Promise.all([
+      loadBooks(providers, watch, data, cfg, now, errors),
+      loadPositioning(providers, watch, cfg).catch(fail<Positioning>("positioning")),
+      loadSpotflow(providers, watch, data, cfg, now).catch(fail<SpotFlow | null>("spotflow")),
+    ]);
+    for (let i = 0; i < data.length; i++) {
+      const sym = data[i]!.symbol;
+      const book = books.get(sym);
+      const pos = positioning.get(sym);
+      const hasSpot = spotflow.has(sym);
+      if (!book && !pos && !hasSpot) continue;
+      data[i] = {
+        ...data[i]!,
+        extra: { ...data[i]!.extra, ...(book ? { book } : {}), ...(pos ? { positioning: pos } : {}), ...(hasSpot ? { spotflow: spotflow.get(sym)! } : {}) },
+      };
+      if (evals[i]!.signals.length) evals[i] = evaluateSymbol(data[i]!, cfg, ctx);
+    }
+    marketSpotflow = [...spotflow.entries()].map(([symbol, f]) => ({ symbol, flow: f }));
+    marketPositioning = [...positioning.entries()].map(([symbol, p]) => ({ symbol, ...p }));
+  } catch (error) {
+    errors.push(`orderbook: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  await saveMarketState(ctx).catch((e: unknown) => errors.push(`market state: ${e instanceof Error ? e.message : String(e)}`));
   for (const ev of evals) errors.push(...ev.errors);
 
   const book = await hydrateBook(cfg, now);
   const decisions = decide(evals, book, now, cfg);
+
+  // RISK MANAGER: strategies → confluence → anti-late → risk → Telegram/DB.
+  let risk: LiveRiskResult | null = null;
+  if (cfg.risk.enabled) {
+    try {
+      risk = await runRiskLive(decisions, book, data, cfg, now, engineTelegramActive(), errors);
+    } catch (error) {
+      // Fail open: a broken risk layer must not silence the engine. The error is reported in the run result.
+      errors.push(`risk manager: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   const created = applyDecisions(book, decisions, () => new mongoose.Types.ObjectId().toString());
-  const sent = await persistDecisions(decisions, created, errors);
+  const sent = await persistDecisions(decisions, created, cfg, errors);
   const updated = await updateActive(cfg, now, errors);
+  const shadowUpdated = await updateShadows(cfg, now, errors).catch((e: unknown) => {
+    errors.push(`shadow: ${e instanceof Error ? e.message : String(e)}`);
+    return 0;
+  });
+
+  await saveMarketSpotflow(marketSpotflow, now).catch((e: unknown) => errors.push(`spotflow state: ${e instanceof Error ? e.message : String(e)}`));
+  await saveMarketPositioning(marketPositioning).catch((e: unknown) => errors.push(`positioning state: ${e instanceof Error ? e.message : String(e)}`));
+  await loadProviderStatuses()
+    .then((prev) => saveProviderStatuses(providers.statuses(prev)))
+    .catch((e: unknown) => errors.push(`provider health: ${e instanceof Error ? e.message : String(e)}`));
 
   const regimes: Record<string, number> = {};
   for (const ev of evals) regimes[ev.regime.regime] = (regimes[ev.regime.regime] ?? 0) + 1;
@@ -316,6 +508,19 @@ export async function runEngineCycle(cfg: EngineConfig = ENGINE_CONFIG, now: num
     sent,
     telegram: engineTelegramActive(),
     updated,
+    risk: risk?.summary
+      ? {
+          enabled: true,
+          reviewed: risk.summary.reviewed,
+          allowed: risk.summary.allowed,
+          blocked: risk.summary.blocked,
+          downgraded: risk.summary.downgraded,
+          replaced: risk.summary.replaced.length,
+          pauses: risk.pauses.map((p) => `${p.kind}: ${p.reason}`),
+          notices: risk.notices,
+        }
+      : null,
+    shadowUpdated,
     errors,
     ranAt: new Date(now).toISOString(),
     tookMs: Date.now() - started,

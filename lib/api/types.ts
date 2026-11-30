@@ -19,7 +19,14 @@ export type {
 
 // ───────────── Signal engine v2 ─────────────
 
-export type EngineStrategyId = "trend_pullback" | "pre_pump" | "funding_squeeze" | "liquidity_sweep" | "breakout_retest";
+export type EngineStrategyId =
+  | "trend_pullback"
+  | "pre_pump"
+  | "funding_squeeze"
+  | "liquidity_sweep"
+  | "breakout_retest"
+  | "session_breakout"
+  | "relative_strength";
 
 export interface EngineStrategySummary {
   signals: number;
@@ -50,8 +57,27 @@ export interface EngineStatsResponse {
   };
   filtered: Record<string, Record<string, number>>;
   watches: { total: number; upgraded: number };
-  strategies: { id: EngineStrategyId; label: string; enabled: boolean }[];
+  strategies: {
+    id: EngineStrategyId;
+    label: string;
+    enabled: boolean;
+    defaultEnabled: boolean;
+    isNew: boolean;
+    /** false = silent: signals saved + tracked, not posted to Telegram. */
+    telegram: boolean;
+    defaultTelegram: boolean;
+    regimes: ("TREND" | "RANGE" | "HIGH_VOL")[];
+  }[];
+  agreement: Record<string, EngineAgreementSummary>;
+  factorStats: { factor: string; with: EngineStrategySummary; without: EngineStrategySummary; edgeR: number | null }[];
   telegram: { configured: boolean; enabled: boolean };
+}
+
+export interface EngineAgreementSummary {
+  total: number;
+  agreeRatePct: number;
+  withOld: EngineStrategySummary;
+  withoutOld: EngineStrategySummary;
 }
 
 export interface EngineSignalRecord {
@@ -92,4 +118,159 @@ export interface EngineRunResult {
   errors: string[];
   ranAt: string;
   tookMs: number;
+}
+
+// ───────────── Risk manager ─────────────
+
+export type RiskFilterId = "btcKillSwitch" | "extremeVol" | "correlation" | "exposure" | "sector" | "lossStreak" | "news";
+
+export interface RiskPause {
+  key: string;
+  kind: "btc_dump" | "btc_pump" | "extreme_vol" | "loss_streak" | "news";
+  label: string;
+  side: "long" | "short" | "all";
+  allowGrades?: string[];
+  since: number;
+  until: number | null;
+  reason: string;
+}
+
+export interface RiskEvent {
+  id: string;
+  title: string;
+  time: string;
+  source: "manual" | "feed" | "file";
+  note: string | null;
+  editable: boolean;
+}
+
+export interface RiskOverview {
+  enabled: boolean;
+  mode: "normal" | "paused" | "restricted" | "disabled";
+  pauses: RiskPause[];
+  filters: Record<RiskFilterId, boolean>;
+  btcAtrRatio: number | null;
+  updatedAt: string | null;
+  feed: { enabled: boolean; fetchedAt: string | null; error: string | null };
+  todayR: number;
+  active: {
+    id: string;
+    symbol: string;
+    direction: "long" | "short";
+    grade: string;
+    status: string;
+    entryZoneLow: number;
+    entryZoneHigh: number;
+    fillPrice: number | null;
+    stopLoss: number | null;
+    currentStop: number | null;
+    tp1: number | null;
+    tp2: number | null;
+    tp1Hit: boolean;
+    mfeR: number;
+    createdAt: string;
+  }[];
+  blockedToday: {
+    id: string;
+    symbol: string;
+    direction: "long" | "short";
+    kind: string;
+    grade: string;
+    reason: string;
+    note: string | null;
+    createdAt: string;
+    shadowStatus: string | null;
+    shadowNetR: number | null;
+  }[];
+  filterStats: {
+    reason: string;
+    blocked: number;
+    simulated: number;
+    wins: number;
+    totalR: number;
+    avgR: number;
+    verdict: "helps" | "hurts" | "too few";
+  }[];
+  events: RiskEvent[];
+  limits: {
+    maxSameDirection: number;
+    maxTotal: number;
+    maxPerSector: number;
+    lossStreak: number;
+    newsBeforeMin: number;
+    newsAfterMin: number;
+  };
+}
+
+export interface EngineRsWatchEntry {
+  symbol: string;
+  side: "long" | "short";
+  addedAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  rs4h: number;
+  rs24h: number;
+  btc4hAtSeen: number;
+  score: number;
+  eligible: boolean;
+}
+
+export interface EngineProviderStatus {
+  id: string;
+  label: string;
+  cost: "free" | "paid";
+  keyRequired: boolean;
+  keyPresent: boolean;
+  backtest: string;
+  health: "ok" | "degraded" | "down" | "disabled";
+  lastSuccess: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  consecutiveFailures: number;
+  note: string | null;
+}
+
+export interface EnginePositioningMetric {
+  value: number;
+  pct: number;
+  extreme: "high" | "low" | null;
+}
+
+export interface EngineWall {
+  side: "bid" | "ask";
+  price: number;
+  notionalUsd: number;
+  mult: number;
+  distPct: number;
+  status: "new" | "persists" | "eaten" | "pulled";
+  since: number;
+}
+
+export interface EngineMarketState {
+  updatedAt: string | null;
+  providers: EngineProviderStatus[];
+  books: {
+    symbol: string;
+    time: string;
+    mid: number;
+    coverageBidPct: number;
+    coverageAskPct: number;
+    imbalance: { rangePct: number; usedPct: number; partial: boolean; value: number }[];
+    walls: EngineWall[];
+  }[];
+  wallEvents: { symbol: string; at: string; side: string; price: number; notionalUsd: number; status: string; livedMin: number | null }[];
+  positioning: {
+    symbol: string;
+    time: number;
+    topPos: EnginePositioningMetric | null;
+    globalAcc: EnginePositioningMetric | null;
+    taker: EnginePositioningMetric | null;
+  }[];
+  spotflow: {
+    symbol: string;
+    time: number;
+    flow: { ratioNow: number; baseline: number; spike: number; driver: "futures" | "spot" | "mixed"; movePct: number } | null;
+  }[];
+  btcTrigger: { long: boolean; short: boolean; btc4hPct: number; closeVsEma20Pct: number } | null;
+  rsWatchlist: EngineRsWatchEntry[];
 }

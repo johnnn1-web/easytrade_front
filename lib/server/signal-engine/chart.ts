@@ -21,7 +21,7 @@ export async function buildEngineSignalChart(g: GroupedSignal): Promise<Buffer> 
   const p = g.primary;
   const long = g.direction === "long";
   const side = long ? "LONG" : "SHORT";
-  const strategies = g.strategies.map((s) => STRATEGY_LABELS[s]).join(" + ");
+  const strategies = g.strategies.map((s) => STRATEGY_LABELS[s]).join(" + "); // no emoji: the chart font has none
 
   const watch = g.kind === "watch";
   const levels = watch

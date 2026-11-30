@@ -32,6 +32,16 @@ export interface MarketData {
   volume24hUsd: number;
   /** BTC 1H closed candles — BTC filter and relative strength. */
   btc1h: Candle[];
+  /** Optional data from Part-A providers (absent = provider off / failed → factor skipped). */
+  extra?: ProviderData;
+}
+
+/** Live-only (or archive-backed) data attached per symbol by the providers layer. */
+export interface ProviderData {
+  book?: import("./orderbook").BookAnalysis;
+  positioning?: import("./positioning").Positioning;
+  /** null = the coin has no spot pair. */
+  spotflow?: import("./spotflow").SpotFlow | null;
 }
 
 /** What a strategy's `evaluate` receives: raw data plus indicators computed once per symbol. */
@@ -40,6 +50,45 @@ export interface StrategyInput {
   ind: Indicators;
   regime: Regime;
   cfg: EngineConfig;
+  /** Cross-symbol view of the same cycle (BTC 15m, RS watchlist, …). Absent → cross-symbol strategies stay silent. */
+  ctx?: MarketContext;
+}
+
+/** Relative-strength watchlist entry (strategy 7). */
+export interface RsWatchEntry {
+  symbol: string;
+  /** long = strong while BTC fell; short = weak while BTC rose. */
+  side: Direction;
+  /** First / last 15m close in the last `watchHours` where the condition held. */
+  addedAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  /** Current values (%). */
+  rs4h: number;
+  rs24h: number;
+  /** BTC 4h return (%) when last seen on the list. */
+  btc4hAtSeen: number;
+  /** Ranking score (higher = stronger for its side). */
+  score: number;
+  /** Among the top `topN` of its side right now. */
+  eligible: boolean;
+}
+
+export interface BtcTriggerState {
+  /** BTC 15m higher low + reclaimed EMA20 (long trigger for strong alts). */
+  long: boolean;
+  /** BTC 15m lower high + lost EMA20 (short trigger for weak alts). */
+  short: boolean;
+  btc4hPct: number;
+  closeVsEma20Pct: number;
+}
+
+/** Built once per cycle from every symbol's MarketData — pure, same in live and backtest. */
+export interface MarketContext {
+  now: number;
+  btc15m: Candle[];
+  btcTrigger: BtcTriggerState | null;
+  rsWatchlist: RsWatchEntry[];
 }
 
 export type FactorValue = number | boolean | string | null;
@@ -85,7 +134,8 @@ export type DecisionStatus =
   | "missed"
   | "rejected_rr"
   | "suppressed_conflict"
-  | "capped";
+  | "capped"
+  | "risk_blocked"; // blocked by the risk manager (see Decision.risk)
 
 /** One merged (confluence) signal, the unit that becomes a Telegram message and a DB row. */
 export interface GroupedSignal {
@@ -114,6 +164,20 @@ export interface Decision {
   /** For "upgrade": the book entry being upgraded. For a pre-pump ENTRY: the WATCH it upgrades. */
   target?: BookEntry;
   note?: string;
+  /** Set by the risk manager on every "send" decision it reviews. */
+  risk?: RiskDecision;
+}
+
+export type RiskAction = "allow" | "block" | "downgrade" | "replace";
+
+export interface RiskDecision {
+  action: RiskAction;
+  /** Machine code: btc_dump, btc_pump, extreme_vol, correlated, max_direction, max_total, max_sector, loss_streak, news. */
+  reason: string | null;
+  note: string | null;
+  originalGrade?: Grade;
+  /** For "replace": the weaker pending signal that is cancelled to make room. */
+  replaced?: BookEntry;
 }
 
 /** Minimal state the pipeline needs about recent signals (DB in live, memory in backtest). */
@@ -129,4 +193,5 @@ export interface BookEntry {
   /** pending/open/tp1 = active; anything else = done. */
   status: string;
   telegramMessageId?: number | null;
+  confidence?: number;
 }

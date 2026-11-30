@@ -1,8 +1,9 @@
 import { env } from "../config/env";
 import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { isTelegramConfigured } from "../services/telegram.service";
-import { ENGINE_CONFIG, STRATEGY_LABELS, type StrategyName } from "./config";
-import { breakdown, type StatsBreakdown, type TradeRow } from "./stats";
+import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, strategyTelegram, type Regime, type StrategyName } from "./config";
+import { liveConfig } from "./settings";
+import { agreementStats, breakdown, factorStats, type AgreementSummary, type FactorStat, type StatsBreakdown, type TradeRow } from "./stats";
 
 export function docToRow(doc: EngineSignalDoc): TradeRow {
   return {
@@ -18,6 +19,7 @@ export function docToRow(doc: EngineSignalDoc): TradeRow {
     filledAt: doc.filledAt?.getTime() ?? null,
     tp1At: doc.tp1At?.getTime() ?? null,
     closedAt: doc.closedAt?.getTime() ?? null,
+    features: (doc.features as Record<string, unknown> | undefined) ?? {},
   };
 }
 
@@ -27,7 +29,11 @@ export interface EngineStatsResponse {
   /** Non-sent decisions per primary strategy: how often anti-late / R:R / conflicts / cap filtered. */
   filtered: Record<string, Record<string, number>>;
   watches: { total: number; upgraded: number };
-  strategies: { id: StrategyName; label: string; enabled: boolean }[];
+  strategies: { id: StrategyName; label: string; enabled: boolean; defaultEnabled: boolean; isNew: boolean; telegram: boolean; defaultTelegram: boolean; regimes: Regime[] }[];
+  /** New strategies: how often an old strategy agreed and how those signals did. */
+  agreement: Record<string, AgreementSummary>;
+  /** Signals WITH vs WITHOUT each boolean data factor. */
+  factorStats: FactorStat[];
   telegram: { configured: boolean; enabled: boolean };
 }
 
@@ -43,16 +49,25 @@ export async function getEngineStats(days: number): Promise<EngineStatsResponse>
     bucket[d.decision] = (bucket[d.decision] ?? 0) + 1;
   }
   const watches = sent.filter((d) => d.kind === "watch");
+  const cfg = await liveConfig(ENGINE_CONFIG);
+  const rows = sent.map(docToRow);
 
   return {
     days,
-    stats: breakdown(sent.map(docToRow)),
+    stats: breakdown(rows),
+    agreement: agreementStats(rows, (n) => isNewStrategy(cfg, n)),
+    factorStats: factorStats(rows, cfg.factorStats.prefixes, cfg.factorStats.minSignals),
     filtered,
     watches: { total: watches.length, upgraded: watches.filter((d) => d.status === "upgraded").length },
     strategies: (Object.keys(STRATEGY_LABELS) as StrategyName[]).map((id) => ({
       id,
       label: STRATEGY_LABELS[id],
-      enabled: ENGINE_CONFIG.strategies[id].enabled,
+      enabled: cfg.strategies[id].enabled,
+      defaultEnabled: ENGINE_CONFIG.strategies[id].enabled,
+      isNew: isNewStrategy(cfg, id),
+      telegram: strategyTelegram(cfg, id),
+      defaultTelegram: strategyTelegram(ENGINE_CONFIG, id),
+      regimes: (Object.keys(cfg.routing) as Regime[]).filter((r) => cfg.routing[r].includes(id)),
     })),
     telegram: { configured: isTelegramConfigured(), enabled: env.ENGINE_TELEGRAM_ENABLED },
   };

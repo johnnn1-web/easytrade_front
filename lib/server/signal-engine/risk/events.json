@@ -1,0 +1,6 @@
+{
+  "_comment": "Manual high-impact events (UTC, ISO 8601). Always applied, in addition to the calendar feed and events added on the website's Risk page. Verify dates against the official sources (bls.gov, federalreserve.gov) and keep this list current.",
+  "events": [
+    { "title": "FOMC rate decision", "time": "2026-12-09T19:00:00Z", "note": "Fed 2026 calendar: Dec 8–9 meeting, statement 14:00 ET — verify on federalreserve.gov" }
+  ]
+}

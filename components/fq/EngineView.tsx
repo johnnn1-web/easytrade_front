@@ -6,8 +6,8 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useEngineSignals, useEngineStats, useRunEngine } from "@/hooks/useEngine";
-import { ApiError, type EngineStrategySummary, type EngineStrategyId } from "@/lib/api";
+import { useEngineMarket, useEngineSignals, useEngineStats, useRunEngine, useUpdateEngineStrategies } from "@/hooks/useEngine";
+import { ApiError, type EngineStatsResponse, type EngineStrategySummary, type EngineStrategyId } from "@/lib/api";
 import { formatDate, formatPrice } from "@/lib/format";
 import { pairLabel, signed } from "@/lib/fq";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,8 @@ const STRATEGY_LABEL: Record<EngineStrategyId, string> = {
   funding_squeeze: "Funding Squeeze",
   liquidity_sweep: "Liquidity Sweep",
   breakout_retest: "Breakout Retest",
+  session_breakout: "Session Breakout",
+  relative_strength: "Relative Strength",
 };
 
 const DAY_OPTIONS = [
@@ -33,6 +35,9 @@ const STATUS_LABEL: Record<string, { label: string; tone: "long" | "short" | "wa
   tp1: { label: "TP1 ✓ · BE", tone: "long" },
   tp2: { label: "TP2", tone: "long" },
   be: { label: "BE", tone: "muted" },
+  trail: { label: "Trailing stop", tone: "long" },
+  replaced: { label: "Almashtirildi", tone: "muted" },
+  risk_blocked: { label: "Risk blok", tone: "muted" },
   sl: { label: "Stop", tone: "short" },
   expired: { label: "Expired", tone: "muted" },
   invalidated: { label: "Invalidated", tone: "muted" },
@@ -51,6 +56,7 @@ const FILTER_LABEL: Record<string, string> = {
   rejected_rr: "R:R",
   suppressed_conflict: "conflict",
   capped: "cap",
+  risk_blocked: "risk",
 };
 
 const num = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : "—");
@@ -96,6 +102,379 @@ function SummaryHead({ first, extra }: { first: string; extra?: string }) {
   );
 }
 
+function StrategyName({ label, isNew }: { label: string; isNew: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {isNew && (
+        <span aria-label="yangi strategiya" title="Yangi strategiya">
+          🆕
+        </span>
+      )}
+      {label}
+    </span>
+  );
+}
+
+function StrategyTogglesPanel({ data }: { data: EngineStatsResponse }) {
+  const update = useUpdateEngineStrategies();
+  const save = (body: Parameters<typeof update.mutate>[0]) =>
+    update.mutate(body, {
+      onSuccess: () => toast.success("Saqlandi — keyingi cron (≤1 daqiqa) dan qo'llanadi"),
+      onError: (e) => toast.error(e instanceof ApiError ? e.message : "Xato"),
+    });
+  return (
+    <Panel title="Strategiyalarni yoqish / o'chirish (admin)" bodyClassName="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      {data.strategies.map((st) => (
+        <div key={st.id} className="flex items-start gap-3 rounded-md border border-border px-3 py-2">
+          <input
+            type="checkbox"
+            aria-label={`${st.label}: yoqish`}
+            className="mt-1 size-4 cursor-pointer accent-primary"
+            checked={st.enabled}
+            disabled={update.isPending}
+            onChange={() => save({ strategies: { [st.id]: !st.enabled } })}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium">
+              <StrategyName label={st.label} isNew={st.isNew} />
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              {st.regimes.length ? st.regimes.join(" · ") : "hech qaysi rejimda"}
+              {st.enabled !== st.defaultEnabled && ` · config: ${st.defaultEnabled ? "yoqiq" : "o'chiq"}`}
+            </span>
+            <label className="mt-1.5 flex w-fit cursor-pointer items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                className="size-3.5 accent-primary"
+                checked={st.telegram}
+                disabled={update.isPending || !st.enabled}
+                onChange={() => save({ telegram: { [st.id]: !st.telegram } })}
+              />
+              <span className={st.telegram ? "" : "text-muted-foreground"}>
+                {st.telegram ? "Telegram'ga yuboradi" : "🔇 Jim — faqat DB + statistika"}
+              </span>
+              {st.telegram !== st.defaultTelegram && <span className="text-muted-foreground">(config: {st.defaultTelegram ? "yuboradi" : "jim"})</span>}
+            </label>
+          </span>
+        </div>
+      ))}
+      <p className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-3">
+        O&apos;chirilgan strategiya yangi signal bermaydi; ochiq signallari kuzatilishda davom etadi. 🔇 Jim strategiya ishlaydi va
+        natijasi statistikada ko&apos;rinadi, lekin faqat jim strategiyalardan iborat signal Telegram&apos;ga yuborilmaydi (boshqa
+        strategiya qo&apos;shilsa — yuboriladi). 🆕 = yangi strategiya: faqat yangi strategiyalardan kelgan signal Grade C dan oshmaydi.
+      </p>
+    </Panel>
+  );
+}
+
+function AgreementPanel({ data }: { data: EngineStatsResponse }) {
+  const rows = data.strategies.filter((st) => st.isNew);
+  if (!rows.length) return null;
+  return (
+    <Panel title="Yangi strategiyalar: eski strategiya bilan kelishuv" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Yangi strategiyalar eski strategiyalar bilan kelishgan va kelishmagan signallar natijasi</caption>
+          <SummaryHead first="Strategiya · holat" extra="Kelishuv" />
+          <tbody className="divide-y divide-border">
+            {rows.flatMap((st) => {
+              const a = data.agreement[st.id];
+              return [
+                <SummaryRow
+                  key={`${st.id}-with`}
+                  name={<span className="inline-flex items-center gap-1.5"><StrategyName label={st.label} isNew /> · eski bilan</span>}
+                  s={a?.withOld}
+                  extra={a ? `${a.agreeRatePct.toFixed(0)}% / ${a.total}` : "—"}
+                />,
+                <SummaryRow
+                  key={`${st.id}-alone`}
+                  name={<span className="inline-flex items-center gap-1.5"><StrategyName label={st.label} isNew /> · yolg&apos;iz</span>}
+                  s={a?.withoutOld}
+                  extra=""
+                />,
+              ];
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        &quot;Eski bilan&quot; = shu signalga kamida bitta eski strategiya ham qo&apos;shilgan (konfluens). Kelishuv = shunday signallar ulushi.
+      </p>
+    </Panel>
+  );
+}
+
+const pctText = (x: number) => (Number.isFinite(x) ? `${x >= 0 ? "+" : ""}${x.toFixed(1)}%` : "—");
+const hoursLeft = (t: number) => Math.max(0, (t - Date.now()) / 3_600_000);
+
+function RsWatchlistPanel() {
+  const market = useEngineMarket();
+  const m = market.data;
+  const btc = m?.btcTrigger;
+  return (
+    <Panel
+      title="🆕 RS watchlist (Relative Strength)"
+      action={
+        btc ? (
+          <span className="text-xs text-muted-foreground">
+            BTC 4h {pctText(btc.btc4hPct)} · EMA20 {pctText(btc.closeVsEma20Pct)} ·{" "}
+            {btc.long ? <Tag tone="long">BTC barqarorlashdi</Tag> : btc.short ? <Tag tone="short">BTC rad etildi</Tag> : "trigger yo'q"}
+          </span>
+        ) : null
+      }
+      bodyClassName="p-0"
+    >
+      {market.isLoading ? (
+        <div className="space-y-2 p-4">{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-8" />)}</div>
+      ) : m && m.rsWatchlist.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">BTC ga nisbatan kuchli yoki kuchsiz coinlar</caption>
+            <thead className="border-b border-border text-xs text-muted-foreground">
+              <tr>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Coin</th>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Tomon</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">RS 4h</th>
+                <th scope="col" className="hidden px-3 py-2 text-right font-medium sm:table-cell">RS 24h</th>
+                <th scope="col" className="hidden px-3 py-2 text-right font-medium md:table-cell">BTC 4h (ko&apos;rilganda)</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Qoldi</th>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Top</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {m.rsWatchlist.map((e) => (
+                <tr key={`${e.symbol}-${e.side}`} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{pairLabel(e.symbol)}</td>
+                  <td className="px-3 py-2"><SideTag side={e.side} /></td>
+                  <td className={cn("num px-3 py-2 text-right", rTone(e.rs4h))}>{pctText(e.rs4h)}</td>
+                  <td className={cn("num hidden px-3 py-2 text-right sm:table-cell", rTone(e.rs24h))}>{pctText(e.rs24h)}</td>
+                  <td className="num hidden px-3 py-2 text-right text-muted-foreground md:table-cell">{pctText(e.btc4hAtSeen)}</td>
+                  <td className="num px-3 py-2 text-right text-muted-foreground">{hoursLeft(e.expiresAt).toFixed(1)}h</td>
+                  <td className="px-3 py-2">{e.eligible ? <Tag tone="warn">top</Tag> : <span className="text-muted-foreground">—</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="p-4">
+          <EmptyState icon={<Cpu className="size-4" />} title="Hozir watchlist bo'sh">
+            BTC 4 soatda 2% dan ko&apos;p tushganda (yoki ko&apos;tarilganda) undan 3% kuchli (kuchsiz) coinlar shu yerda 12 soat turadi.
+          </EmptyState>
+        </div>
+      )}
+      {m?.updatedAt && <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">Yangilangan: {formatDate(m.updatedAt)} · faqat &quot;top&quot; coinlar signal berishi mumkin</p>}
+    </Panel>
+  );
+}
+
+const HEALTH_TONE: Record<string, "long" | "warn" | "short" | "muted"> = { ok: "long", degraded: "warn", down: "short", disabled: "muted" };
+const HEALTH_LABEL: Record<string, string> = { ok: "OK", degraded: "degraded", down: "down", disabled: "o'chiq" };
+
+function ProvidersPanel() {
+  const market = useEngineMarket();
+  const list = market.data?.providers ?? [];
+  return (
+    <Panel title="Ma'lumot manbalari (providers)" bodyClassName="p-0">
+      {list.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">Ma&apos;lumot manbalarining holati</caption>
+            <thead className="border-b border-border text-xs text-muted-foreground">
+              <tr>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Manba</th>
+                <th scope="col" className="px-3 py-2 text-left font-medium">Holat</th>
+                <th scope="col" className="hidden px-3 py-2 text-left font-medium sm:table-cell">Narx</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Oxirgi yangilanish</th>
+                <th scope="col" className="hidden px-3 py-2 text-left font-medium lg:table-cell">Izoh / xato</th>
+                <th scope="col" className="hidden px-3 py-2 text-left font-medium xl:table-cell">Backtest</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {list.map((p) => (
+                <tr key={p.id} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{p.label}</td>
+                  <td className="px-3 py-2"><Tag tone={HEALTH_TONE[p.health] ?? "muted"}>{HEALTH_LABEL[p.health] ?? p.health}</Tag></td>
+                  <td className="hidden px-3 py-2 text-xs sm:table-cell">
+                    {p.cost === "free" ? "bepul" : "pullik"}
+                    {p.keyRequired && <span className="text-muted-foreground"> · kalit {p.keyPresent ? "bor" : "yo'q"}</span>}
+                  </td>
+                  <td className="num px-3 py-2 text-right text-xs whitespace-nowrap text-muted-foreground">{p.lastSuccess ? formatDate(new Date(p.lastSuccess).toISOString()) : "—"}</td>
+                  <td className="hidden max-w-xs truncate px-3 py-2 text-xs text-muted-foreground lg:table-cell" title={p.lastError ?? p.note ?? ""}>{p.lastError ?? p.note ?? "—"}</td>
+                  <td className="hidden px-3 py-2 text-xs text-muted-foreground xl:table-cell">{p.backtest}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">Engine hali ishga tushmagan — holat birinchi cron dan keyin chiqadi.</div>
+      )}
+    </Panel>
+  );
+}
+
+const usd = (x: number) => (x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : `$${Math.round(x / 1e3)}k`);
+
+function OrderBookPanel() {
+  const market = useEngineMarket();
+  const books = market.data?.books ?? [];
+  const events = market.data?.wallEvents ?? [];
+  if (!books.length && !events.length) return null;
+  return (
+    <Panel title="Order book: imbalance va devorlar" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Kuzatilayotgan coinlar order book holati</caption>
+          <thead className="border-b border-border text-xs text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Coin</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Imbalance</th>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Bid devorlar</th>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Ask devorlar</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {books.map((b) => {
+              const imb = b.imbalance[0];
+              const wallText = (side: "bid" | "ask") =>
+                b.walls
+                  .filter((w) => w.side === side)
+                  .slice(0, 3)
+                  .map((w) => `${formatPrice(w.price)} ${usd(w.notionalUsd)}${w.status === "persists" ? " ✓" : ""}`)
+                  .join(" · ") || "—";
+              return (
+                <tr key={b.symbol} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{pairLabel(b.symbol)}</td>
+                  <td
+                    className={cn("num px-3 py-2 text-right", imb ? rTone(imb.value) : "")}
+                    title={imb ? `±${imb.usedPct.toFixed(2)}% oralig'ida${imb.partial ? " (kitob shu qadar chuqur)" : ""}` : ""}
+                  >
+                    {imb ? `${imb.value >= 0 ? "+" : ""}${(imb.value * 100).toFixed(0)}%${imb.partial ? "*" : ""}` : "—"}
+                  </td>
+                  <td className="num px-3 py-2 text-xs text-long">{wallText("bid")}</td>
+                  <td className="num px-3 py-2 text-xs text-short">{wallText("ask")}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {events.length > 0 && (
+        <div className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">So&apos;nggi 3 soat: </span>
+          {events.slice(0, 8).map((e, i) => (
+            <span key={`${e.symbol}-${e.at}-${i}`} className="mr-3 inline-block">
+              {pairLabel(e.symbol)} {e.side} {formatPrice(e.price)} {usd(e.notionalUsd)} — {e.status === "eaten" ? "yeyildi" : "olib qo'yildi (spoof?)"}
+            </span>
+          ))}
+        </div>
+      )}
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        ✓ = devor oldingi daqiqadan beri turibdi. * = REST kitob ±0.5% gacha yetmadi (katta coinlarda), imbalance yetgan oraliqda hisoblangan.
+        Daqiqalik snapshot: tez spoof ko&apos;rinmaydi.
+      </p>
+    </Panel>
+  );
+}
+
+function PosCell({ m }: { m: { value: number; pct: number; extreme: "high" | "low" | null } | null }) {
+  if (!m) return <td className="num px-3 py-2 text-right text-muted-foreground">—</td>;
+  return (
+    <td className="num px-3 py-2 text-right whitespace-nowrap">
+      {m.value.toFixed(2)} <span className="text-xs text-muted-foreground">{m.pct.toFixed(0)}%</span>
+      {m.extreme && (
+        <Tag tone={m.extreme === "high" ? "long" : "short"} className="ml-1.5">
+          {m.extreme === "high" ? "yuqori 10%" : "past 10%"}
+        </Tag>
+      )}
+    </td>
+  );
+}
+
+function PositioningPanel() {
+  const market = useEngineMarket();
+  const pos = market.data?.positioning ?? [];
+  const spot = market.data?.spotflow ?? [];
+  const symbols = [...new Set([...pos.map((p) => p.symbol), ...spot.map((s) => s.symbol)])];
+  if (!symbols.length) return null;
+  return (
+    <Panel title="Pozitsiyalar va spot / futures hajmi" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Kuzatilayotgan coinlar uchun long/short va taker nisbatlari, 30 kunlik persentil</caption>
+          <thead className="border-b border-border text-xs text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Coin</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Olomon L/S (akkaunt)</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Top treyderlar L/S</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Taker buy/sell</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Fut/Spot hajm</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {symbols.map((symbol) => {
+              const p = pos.find((x) => x.symbol === symbol);
+              const s = spot.find((x) => x.symbol === symbol);
+              return (
+                <tr key={symbol} className="hover:bg-muted/40">
+                  <td className="px-3 py-2 font-medium">{pairLabel(symbol)}</td>
+                  <PosCell m={p?.globalAcc ?? null} />
+                  <PosCell m={p?.topPos ?? null} />
+                  <PosCell m={p?.taker ?? null} />
+                  <td className="num px-3 py-2 text-right whitespace-nowrap">
+                    {!s ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : !s.flow ? (
+                      <span className="text-xs text-muted-foreground">spot yo&apos;q</span>
+                    ) : (
+                      <>
+                        {s.flow.ratioNow.toFixed(1)} <span className="text-xs text-muted-foreground">({s.flow.spike.toFixed(1)}× odatdagi)</span>
+                        {s.flow.driver !== "mixed" && (
+                          <Tag tone={s.flow.driver === "spot" ? "long" : "warn"} className="ml-1.5">
+                            {s.flow.driver === "spot" ? "spot" : "futures"}
+                          </Tag>
+                        )}
+                      </>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        % = so&apos;nggi 30 kundagi persentil. Olomon bir tomonda ekstremal bo&apos;lsa — qarama-qarshi (squeeze) setuplarga ball, shu tomonga kirishga minus ball.
+        Fut/Spot = so&apos;nggi 1 soat futures ÷ spot USD hajmi; &quot;futures&quot; = harakat asosan leverage bilan (sog&apos;lom emas), &quot;spot&quot; = real xarid/sotuv.
+      </p>
+    </Panel>
+  );
+}
+
+function FactorStatsPanel({ data }: { data: EngineStatsResponse }) {
+  if (!data.factorStats.length) return null;
+  return (
+    <Panel title="Faktorlar: bor vs yo'q" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Har bir ma&apos;lumot faktori bor va yo&apos;q signallar natijasi</caption>
+          <SummaryHead first="Faktor" extra="Farq (R)" />
+          <tbody className="divide-y divide-border">
+            {data.factorStats.flatMap((f) => [
+              <SummaryRow key={`${f.factor}-y`} name={`${f.factor} · bor`} s={f.with} extra={f.edgeR === null ? "kam" : signed(f.edgeR, 2, "R")} />,
+              <SummaryRow key={`${f.factor}-n`} name={`${f.factor} · yo'q`} s={f.without} extra="" />,
+            ])}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        Farq = o&apos;rtacha R (faktor bor) − o&apos;rtacha R (yo&apos;q). Ikki tomonda kamida 10 ta yopilgan savdo kerak. Musbat = manba foydali.
+      </p>
+    </Panel>
+  );
+}
+
 export function EngineView() {
   const [days, setDays] = useState<"7" | "30" | "90">("30");
   const [showFiltered, setShowFiltered] = useState<"sent" | "all">("sent");
@@ -119,7 +498,7 @@ export function EngineView() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Engine v2</h1>
           <p className="text-sm text-muted-foreground">
-            5 ta mustaqil strategiya (OR) · konfluens bahosi A/B/C · anti-late filtr — natija R da, xarajatlar ayirilgan
+            {data ? data.strategies.length : 5} ta mustaqil strategiya (OR) · konfluens bahosi A/B/C · anti-late filtr — natija R da, xarajatlar ayirilgan
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -175,7 +554,7 @@ export function EngineView() {
                       key={st.id}
                       name={
                         <span className="inline-flex items-center gap-2">
-                          {st.label}
+                          <StrategyName label={st.label} isNew={st.isNew} />
                           {!st.enabled && <Tag tone="muted">o&apos;chiq</Tag>}
                         </span>
                       }
@@ -194,6 +573,14 @@ export function EngineView() {
           <div className="space-y-2 p-4">{Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-8" />)}</div>
         )}
       </Panel>
+
+      {data && <StrategyTogglesPanel data={data} />}
+      {data && <AgreementPanel data={data} />}
+      <RsWatchlistPanel />
+      <ProvidersPanel />
+      <OrderBookPanel />
+      <PositioningPanel />
+      {data && <FactorStatsPanel data={data} />}
 
       {data && (
         <div className="grid gap-5 lg:grid-cols-2">
@@ -275,7 +662,7 @@ export function EngineView() {
                         <span className="ml-1.5 text-xs text-muted-foreground">{s.kind === "watch" ? "WATCH" : `Grade ${s.grade}`}</span>
                       </td>
                       <td className="px-3 py-2.5"><SideTag side={s.direction} /></td>
-                      <td className="hidden px-3 py-2.5 text-xs md:table-cell">{s.strategies.map((x) => STRATEGY_LABEL[x] ?? x).join(" + ")}</td>
+                      <td className="hidden px-3 py-2.5 text-xs md:table-cell">{s.strategies.map((x) => `${data?.strategies.find((st) => st.id === x)?.isNew ? "🆕 " : ""}${STRATEGY_LABEL[x] ?? x}`).join(" + ")}</td>
                       <td className="num hidden px-3 py-2.5 text-right whitespace-nowrap lg:table-cell">
                         {formatPrice(s.entryZoneLow)} – {formatPrice(s.entryZoneHigh)}
                       </td>

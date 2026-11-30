@@ -6,11 +6,19 @@
  * Lifecycle outcomes are simulated on the 5m candles AFTER t.
  */
 import { SignalBook, applyDecisions } from "../signal-engine/book";
-import type { EngineConfig } from "../signal-engine/config";
+import { isSilentGroup, type EngineConfig } from "../signal-engine/config";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "../signal-engine/lifecycle";
+import { buildMarketContext } from "../signal-engine/context";
 import { decide, evaluateSymbol } from "../signal-engine/pipeline";
+import { summarizePositioning, windowFromSeries, type PositioningPoint } from "../signal-engine/positioning";
+import { baselineRatio, computeSpotFlow, type SpotFlow } from "../signal-engine/spotflow";
 import type { TradeRow } from "../signal-engine/stats";
 import type { BookEntry, Decision, MarketData, OiPoint } from "../signal-engine/types";
+import { activeEntries, applyRisk } from "../signal-engine/risk/manager";
+import { hourlyReturns } from "../signal-engine/risk/market";
+import { manualFileEvents } from "../signal-engine/risk/news";
+import { sectorOf } from "../signal-engine/risk/sectors";
+import { emptyRiskState, stepRiskState, type ClosedTrade, type RiskFilters } from "../signal-engine/risk/state";
 import type { Candle } from "../types/index";
 import type { SymbolHistory } from "./engine-data";
 
@@ -60,7 +68,49 @@ export function snapshotAt(h: SymbolHistory, btc1hAll: Candle[], t: number, cfg:
     funding: fEnd > 0 ? h.funding[fEnd - 1]!.rate : null,
     volume24hUsd: quoteVolume24h(c1h),
     btc1h: closedAt(btc1hAll, t, H["1h"]),
+    extra: extraAt(h, t, cfg),
   };
+}
+
+function extraAt(h: SymbolHistory, t: number, cfg: EngineConfig): MarketData["extra"] {
+  const extra: NonNullable<MarketData["extra"]> = {};
+  if (h.positioning) Object.assign(extra, positioningAt(h.positioning, t, cfg));
+  if (h.spot1h) extra.spotflow = spotflowAt(h, t, cfg);
+  return Object.keys(extra).length ? extra : undefined;
+}
+
+const spotBaselineMemo = new Map<string, number>();
+
+/** A4 as the live provider would have seen it at t (closed candles only). */
+function spotflowAt(h: SymbolHistory, t: number, cfg: EngineConfig): SpotFlow | null {
+  if (!h.spot1h?.length || !h.spot15m?.length) return null;
+  const p = cfg.dataFactors.spotflow;
+  const key = `${h.symbol}:${Math.floor(t / 3_600_000)}`;
+  let baseline = spotBaselineMemo.get(key);
+  if (baseline === undefined) {
+    if (spotBaselineMemo.size > 50_000) spotBaselineMemo.clear();
+    baseline = baselineRatio(closedAt(h.c1h, t, p.baselineHours), closedAt(h.spot1h, t, p.baselineHours + 2), p);
+    spotBaselineMemo.set(key, baseline);
+  }
+  return computeSpotFlow(closedAt(h.c15m, t, p.windowBars), closedAt(h.spot15m, t, p.windowBars + 2), baseline, p);
+}
+
+/** A5 from the metrics archive, as the live provider would have seen it at t (points with time < t). */
+const bucketMemo = new WeakMap<PositioningPoint[], PositioningPoint[]>();
+
+function positioningAt(series: PositioningPoint[], t: number, cfg: EngineConfig): MarketData["extra"] {
+  const p = cfg.dataFactors.positioning;
+  // 2h-spaced series built once per symbol (same spacing as the live 30-day history).
+  let buckets = bucketMemo.get(series);
+  if (!buckets) {
+    buckets = windowFromSeries(series, Infinity, { ...p, windowDays: Infinity }).history;
+    bucketMemo.set(series, buckets);
+  }
+  const end = lowerBound(series, t, (x) => x.time);
+  const current = end > 0 ? series[end - 1]! : null;
+  if (!current) return undefined;
+  const history = buckets.slice(lowerBound(buckets, t - p.windowDays * 86_400_000, (x) => x.time), lowerBound(buckets, t, (x) => x.time));
+  return { positioning: summarizePositioning(history, current, p) };
 }
 
 export interface BacktestSignal extends TradeRow {
@@ -70,6 +120,16 @@ export interface BacktestSignal extends TradeRow {
   mfeR: number;
   maeR: number;
   features: Record<string, unknown>;
+  /** Risk manager outcome (risk-enabled runs only). */
+  riskAction?: string | null;
+  riskReason?: string | null;
+}
+
+export interface BacktestRiskOptions {
+  /** BTC 5m candles for the kill-switch. */
+  btc5m: Candle[];
+  /** Filter on/off (defaults to cfg.risk.filters). */
+  filters?: RiskFilters;
 }
 
 export interface EngineBacktestResult {
@@ -77,7 +137,15 @@ export interface EngineBacktestResult {
   decisions: Record<string, number>;
   regimeBars: Record<string, number>;
   steps: number;
+  /** Risk-blocked signals, each simulated anyway (what it WOULD have done). */
+  blocked: BacktestSignal[];
+  /** Signals cancelled by a risk replacement. */
+  replaced: number;
+  /** Steps (15m) spent under each pause kind. */
+  pauseSteps: Record<string, number>;
 }
+
+const FINAL_FILLED = new Set(["tp2", "be", "trail", "sl", "timeout"]);
 
 export function runEngineBacktest(
   histories: SymbolHistory[],
@@ -86,7 +154,26 @@ export function runEngineBacktest(
   end: number,
   cfg: EngineConfig,
   onProgress?: (pct: number) => void,
+  riskOpts?: BacktestRiskOptions,
 ): EngineBacktestResult {
+  const blocked: BacktestSignal[] = [];
+  const pauseSteps: Record<string, number> = {};
+  let replacedCount = 0;
+  let riskState = emptyRiskState();
+  const filters = riskOpts?.filters ?? (cfg.risk.filters as RiskFilters);
+  const events = riskOpts ? manualFileEvents() : [];
+  const bySymbol = new Map(histories.map((h) => [h.symbol, h]));
+  const returnsMemo = new Map<string, Map<number, number> | null>();
+  const returnsAt = (symbol: string, t: number) => {
+    const key = `${symbol}:${Math.floor(t / 3_600_000)}`;
+    if (!returnsMemo.has(key)) {
+      if (returnsMemo.size > 20_000) returnsMemo.clear();
+      const h = bySymbol.get(symbol);
+      const c1h = h ? closedAt(h.c1h, t, cfg.risk.correlation.lookbackHours + 1) : [];
+      returnsMemo.set(key, c1h.length > 1 ? hourlyReturns(c1h, cfg.risk.correlation.lookbackHours) : null);
+    }
+    return returnsMemo.get(key)!;
+  };
   const book = new SignalBook(cfg);
   const trades: BacktestSignal[] = [];
   const decisionsCount: Record<string, number> = {};
@@ -113,23 +200,72 @@ export function runEngineBacktest(
     }
     if (steps % 96 === 0) book.prune(t);
 
-    const evals = [];
+    const snaps: MarketData[] = [];
     for (const h of histories) {
       const snap = snapshotAt(h, btc1h, t, cfg);
-      if (!snap || snap.volume24hUsd < cfg.universe.minQuoteVolumeUsd) continue;
-      const ev = evaluateSymbol(snap, cfg);
+      if (snap && snap.volume24hUsd >= cfg.universe.minQuoteVolumeUsd) snaps.push(snap);
+    }
+    // Cross-symbol context from the same closed-candle snapshots (live builds it identically).
+    const ctx = buildMarketContext(snaps, cfg, t);
+    const evals = [];
+    for (const snap of snaps) {
+      const ev = evaluateSymbol(snap, cfg, ctx);
       regimeBars[ev.regime.regime] = (regimeBars[ev.regime.regime] ?? 0) + 1;
       evals.push(ev);
     }
 
     const decisions = decide(evals, book, t, cfg);
+
+    // Risk layer — the same pure functions live uses.
+    let replaced: BookEntry[] = [];
+    if (riskOpts) {
+      const closed: ClosedTrade[] = trades
+        .slice(-400)
+        .filter((x) => x.filledAt !== null && x.closedAt !== null && x.closedAt <= t && x.netR !== null && FINAL_FILLED.has(x.status) && !isSilentGroup(cfg, x.strategies))
+        .map((x) => ({ closedAt: x.closedAt!, netR: x.netR!, status: x.status }));
+      const step = stepRiskState(
+        riskState,
+        { btcFast: closedAt(riskOpts.btc5m, t, 12), btc1h: closedAt(btc1h, t, cfg.history["1h"]), closed, events, active: [] },
+        t,
+        cfg,
+        filters,
+      );
+      riskState = step.state;
+      for (const p of riskState.pauses) pauseSteps[p.kind] = (pauseSteps[p.kind] ?? 0) + 1;
+      const summary = applyRisk(
+        decisions,
+        { now: t, pauses: riskState.pauses, filters, active: activeEntries(book.entries, cfg), sectorOf, returns: (sym) => returnsAt(sym, t) },
+        cfg,
+      );
+      replaced = summary.replaced;
+    }
+
     const created = applyDecisions(book, decisions, () => String(++id));
     for (const d of decisions) decisionsCount[d.status] = (decisionsCount[d.status] ?? 0) + 1;
 
     for (const [d, entry] of created) {
       const trade = simulate(d, entry, histories, t, holdBars, cfg, timeline);
+      trade.riskAction = d.risk?.action ?? null;
+      trade.riskReason = d.risk?.reason ?? null;
       trades.push(trade);
       rows.set(entry, trade);
+    }
+    // Replaced (cancelled before fill) signals never trade.
+    for (const victim of replaced) {
+      const row = rows.get(victim);
+      timeline.delete(victim);
+      if (!row) continue;
+      replacedCount += 1;
+      Object.assign(row, { status: "replaced", resultR: null, netR: null, filledAt: null, tp1At: null, closedAt: t });
+    }
+    // Blocked signals: simulate the counterfactual (not added to the book or the trade list).
+    for (const d of decisions) {
+      if (d.status !== "risk_blocked") continue;
+      const ghost: BookEntry = { id: "ghost", symbol: d.group.symbol, direction: d.group.direction, kind: d.group.kind, strategies: d.group.strategies, grade: d.group.grade, createdAt: t, expiresAt: d.group.expiresAt, status: "pending" };
+      const trade = simulate(d, ghost, histories, t, holdBars, cfg, new Map());
+      trade.riskAction = "block";
+      trade.riskReason = d.risk?.reason ?? null;
+      blocked.push(trade);
     }
     // Confluence upgrades re-grade the original row (live updates the DB row the same way).
     for (const d of decisions) {
@@ -141,7 +277,7 @@ export function runEngineBacktest(
     }
   }
 
-  return { trades, decisions: decisionsCount, regimeBars, steps };
+  return { trades, decisions: decisionsCount, regimeBars, steps, blocked, replaced: replacedCount, pauseSteps };
 }
 
 function simulate(
@@ -182,6 +318,7 @@ function simulate(
     createdAt: t,
     expiresAt: g.expiresAt,
     invalidation: p.invalidation,
+    atr15m: g.atr15m,
   };
   const i5 = lowerBound(h.c5m, t, (c) => c.openTime);
   const future5m = h.c5m.slice(i5, i5 + holdBars);

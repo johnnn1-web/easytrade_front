@@ -18,7 +18,10 @@ export type StrategyName =
   | "pre_pump"
   | "funding_squeeze"
   | "liquidity_sweep"
-  | "breakout_retest";
+  | "breakout_retest"
+  // ── added Nov 2026 (isNew: true in their config blocks) ──
+  | "session_breakout"
+  | "relative_strength";
 
 export type Regime = "TREND" | "RANGE" | "HIGH_VOL";
 
@@ -28,7 +31,40 @@ export const STRATEGY_LABELS: Record<StrategyName, string> = {
   funding_squeeze: "Funding Squeeze",
   liquidity_sweep: "Liquidity Sweep",
   breakout_retest: "Breakout Retest",
+  session_breakout: "Session Breakout",
+  relative_strength: "Relative Strength",
 };
+
+/** Strategy config fields every block may have (old blocks omit the optional ones). */
+interface StrategyCommon {
+  enabled: boolean;
+  /** true = recently added: 🆕 tag in Telegram, and (if newStrategies.capOnlyNewAtC) max Grade C without an old strategy agreeing. */
+  isNew?: boolean;
+  /** Sent signals per symbol per UTC day from this strategy (0/undefined = unlimited). */
+  maxPerSymbolPerDay?: number;
+  /**
+   * false = silent: the strategy still runs, its signals are saved, tracked and counted in stats, but a group made
+   * ONLY of silent strategies is not posted to Telegram (and does not use the hourly cap). Website can override.
+   */
+  telegram?: boolean;
+}
+
+export function strategyCommon(cfg: EngineConfig, name: StrategyName): StrategyCommon {
+  return cfg.strategies[name] as StrategyCommon;
+}
+
+export function isNewStrategy(cfg: EngineConfig, name: StrategyName): boolean {
+  return strategyCommon(cfg, name).isNew === true;
+}
+
+export function strategyTelegram(cfg: EngineConfig, name: StrategyName): boolean {
+  return strategyCommon(cfg, name).telegram !== false;
+}
+
+/** A group is silent (DB + stats only, no Telegram) when every strategy in it is silent. */
+export function isSilentGroup(cfg: EngineConfig, strategies: readonly StrategyName[]): boolean {
+  return strategies.length > 0 && strategies.every((s) => !strategyTelegram(cfg, s));
+}
 
 export const ENGINE_CONFIG = {
   // ───────────── Universe & data ─────────────
@@ -69,10 +105,19 @@ export const ENGINE_CONFIG = {
 
   /** Which strategies may run in each regime. A strategy also needs `enabled: true` below. */
   routing: {
-    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump"],
-    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze"],
-    HIGH_VOL: ["liquidity_sweep", "funding_squeeze"],
+    // Old strategies first (unchanged), new ones appended.
+    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout", "relative_strength"],
+    RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze", "session_breakout", "relative_strength"],
+    HIGH_VOL: ["liquidity_sweep", "funding_squeeze", "relative_strength"],
   } as Record<Regime, StrategyName[]>,
+
+  /** Rules for strategies marked `isNew: true`. */
+  newStrategies: {
+    /** A signal coming ONLY from new strategies (no old strategy agreeing) is capped at Grade C. */
+    capOnlyNewAtC: true,
+    /** Shown before a new strategy's name in Telegram ("Trend Pullback + 🆕 Session Breakout"). */
+    tag: "🆕",
+  },
 
   /** In HIGH_VOL the stop distance is multiplied by this (TPs are re-scaled to keep the same R multiples). */
   highVolStopMult: 1.3,
@@ -170,6 +215,8 @@ export const ENGINE_CONFIG = {
 
     liquidity_sweep: {
       enabled: true,
+      /** Silent since 2026-11-30: −128R / PF 0.68 on 40 coins × 180d in every TP variant. Still runs for stats. */
+      telegram: false,
       /** Equal highs/lows: ≥ `equalMinTouches` 1H swing points within `equalTolAtr` × ATR(1H). */
       equalMinTouches: 2,
       equalTolAtr: 0.15,
@@ -208,6 +255,90 @@ export const ENGINE_CONFIG = {
       tp2RangeMult: 2,
       baseConfidence: 55,
     },
+
+    // ───── new strategies ─────
+
+    session_breakout: {
+      enabled: true,
+      isNew: true,
+      /** One session signal per symbol per UTC day (London and NY together). */
+      maxPerSymbolPerDay: 1,
+      /** Session hours in UTC (decimals allowed: 13.5 = 13:30). Asia range is built from 15m bars in [start, end). */
+      asia: { startHour: 0, endHour: 7 },
+      /** Breakout windows: the breakout candle must OPEN inside one of them. */
+      london: { startHour: 7, endHour: 9 },
+      newYork: { startHour: 13, endHour: 15 },
+      /**
+       * Daylight saving. false = the hours above are used all year.
+       * true = the London/NY hours above are SUMMER (DST) times; while EU (London) / US (NY) DST is not
+       * in effect, that window shifts later by `dstShiftHours`. Asia never shifts.
+       */
+      dstAdjust: false,
+      dstShiftHours: 1,
+      /** Skip the day when Asia range height is outside [minRangeAtr1h, maxRangeAtr1h] × ATR(14, 1H). */
+      minRangeAtr1h: 0.5,
+      maxRangeAtr1h: 2.5,
+      /** Asia range needs at least this fraction of its 15m bars (missing data guard). */
+      minAsiaBarsFrac: 0.9,
+      /** Breakout candle (15m) volume > this × SMA(volAvgPeriod) of the bars before it. */
+      volMult: 1.8,
+      volAvgPeriod: 20,
+      /**
+       * Candles after the breakout that must all close outside the range before the signal is sent.
+       * A close back inside within these candles = sweep → no signal (Liquidity Sweep's territory).
+       */
+      confirmBars: 2,
+      /** Entry zone = Asia High ± this × ATR(15m) (Asia Low for shorts). */
+      zoneAtr: 0.2,
+      /** "Below retest low" SL candidate = zone low − this × ATR(15m). The tighter of it and the Asia midpoint is used. */
+      slBufferAtr: 0.1,
+      /** …but the stop is never closer than minSlAtr × ATR(minSlAtrTf) to the entry midpoint. */
+      minSlAtr: 0.7,
+      minSlAtrTf: "15m" as "15m" | "1h",
+      /** TP1 in R. TP2 = breakout level ± Asia range height × tp2RangeMult. */
+      tp1R: 1,
+      tp2RangeMult: 1,
+      /** Unfilled zone expires after this many minutes from the signal. */
+      validMin: 60,
+      baseConfidence: 55,
+      /** + up to this many confidence points for volume above volMult (2 pts per 0.5x). */
+      volBonusMax: 10,
+    },
+
+    relative_strength: {
+      enabled: true,
+      isNew: true,
+      /** RS = symbol return − BTC return (%), measured on 15m closes over these windows. */
+      rsShortHours: 4,
+      rsLongHours: 24,
+      /** Watchlist LONG: BTC 4h return < −btcMovePct while symbol RS 4h > +rsMinPct. SHORT: mirror (BTC up, RS < −rsMinPct). */
+      btcMovePct: 2,
+      rsMinPct: 3,
+      /** A watchlist entry lives this long after the last 15m close where the condition held. */
+      watchHours: 12,
+      /** Ranking score = RS 4h + rsLongWeight × RS 24h (sign flipped for shorts). Only the top `topN` per side may trigger. */
+      rsLongWeight: 0.5,
+      topN: 3,
+      /** BTC stabilisation (LONG trigger): last BTC 15m swing low (pivot `btcSwingPivot`) higher than the one before, within `btcSwingLookback` bars… */
+      btcSwingPivot: 2,
+      btcSwingLookback: 32,
+      /** …and BTC closes above EMA(btcEma) after closing below it within the last `reclaimBars` bars. SHORT: lower high + lost EMA. */
+      btcEma: 20,
+      reclaimBars: 4,
+      /** Symbol trigger: last 15m close breaks the high (low) of the previous `rangeBars` 15m bars (fresh break). */
+      rangeBars: 16,
+      /** Entry zone: close → close ∓ entryZoneAtr × ATR(15m). */
+      entryZoneAtr: 0.3,
+      /** SL = range midpoint ∓ slAtr × ATR(15m), but at least minSlAtr × ATR(15m) from the entry midpoint. */
+      slAtr: 0.2,
+      minSlAtr: 0.7,
+      tp1R: 1.2,
+      tp2R: 2.5,
+      baseConfidence: 55,
+      /** + this many points per 1% of RS 4h above rsMinPct, capped at rsBonusMax. */
+      rsBonusPerPct: 2,
+      rsBonusMax: 10,
+    },
   },
 
   /** Generic entry zone for trigger-candle strategies: close → close ∓ this × ATR(15m) (a limit zone, not a market order). */
@@ -227,6 +358,138 @@ export const ENGINE_CONFIG = {
     /** Price on the trade side of the UTC-session VWAP. */
     vwapPts: 3,
   },
+
+  // ───────────── Data providers (Part A) ─────────────
+  /**
+   * Pluggable data sources. A disabled or failing provider never blocks a signal: its factor is
+   * skipped. API keys come ONLY from environment variables (named in `envKey`).
+   */
+  providers: {
+    /** Retry with exponential backoff: attempts per call and first delay (ms, doubles each retry). */
+    retries: 2,
+    backoffMs: 400,
+    /** After HTTP 429/418 the provider is not called again for this long (ms) unless Retry-After says longer. */
+    rateLimitCooldownMs: 120_000,
+    /** Health: "down" after this many consecutive failed runs; "degraded" = recent error or stale data. */
+    downAfterFailures: 3,
+    /** Data older than this many minutes counts as stale → "degraded". */
+    staleMin: 10,
+    /** A2: CVD / absorption / delta divergence from kline taker volume — free, no extra requests. */
+    orderflow: { enabled: true },
+    /**
+     * A1: REST depth snapshot (Binance futures /fapi/v1/depth) — free. Weight 20 per 1000-level call,
+     * so only a watch set is fetched each run: symbols with a fresh raw signal, symbols with an active
+     * signal, plus the top `alwaysWatchTop` by volume (for wall history), max `maxSymbols`.
+     */
+    orderbook: { enabled: true, depthLimit: 1000, maxSymbols: 10, alwaysWatchTop: 4, ttlMs: 50_000 },
+    /**
+     * A5: positioning ratios (Binance /futures/data/*) — free. Same watch set as the order book.
+     * 30-day 2h history is cached `historyTtlMs`, the current 5m point `currentTtlMs`. Binance limits
+     * these endpoints to ~1000 requests / 5 min per IP; 3 per symbol per refresh stays far below.
+     */
+    positioning: { enabled: true, historyTtlMs: 2 * 3_600_000, currentTtlMs: 5 * 60_000 },
+    /**
+     * A4: Binance SPOT klines (api.binance.com, separate weight budget from futures) — free.
+     * Same watch set. 1h baseline cached `baselineTtlMs`, 15m window `windowTtlMs`. A coin without
+     * a spot pair is remembered for `noSpotTtlMs` and gets no A4 factor.
+     */
+    spotflow: { enabled: true, baselineTtlMs: 30 * 60_000, windowTtlMs: 60_000, noSpotTtlMs: 24 * 3_600_000 },
+  },
+
+  /** Confidence points from the new data sources — factors only, never hard filters. */
+  dataFactors: {
+    orderflow: {
+      /** Absorption window: last `absWindow` candles of `absTf` (5m × 3 = 15 min). */
+      absTf: "5m" as "5m" | "15m",
+      absWindow: 3,
+      /** Average aggressive volume is measured over the `absLookback` candles before the window. */
+      absLookback: 48,
+      /** Aggressive buy (sell) volume in the window > absMult × average… */
+      absMult: 3,
+      /** …while price progressed < absMaxMoveAtr × ATR(15m) in that direction = absorption. */
+      absMaxMoveAtr: 0.3,
+      /** Delta divergence on 15m: new high/low vs the previous `divLookback` bars without a new CVD high/low. */
+      divLookback: 20,
+      /** CVD trend = delta of the last `cvdTrendBars` 15m bars ÷ their volume (stored, no points). */
+      cvdTrendBars: 4,
+      /** Points: absorption on the trade's side (e.g. sellers absorbed before a long) / against it. */
+      absorptionAlignedPts: 8,
+      absorptionOpposedPts: -8,
+      divergenceAlignedPts: 5,
+      divergenceOpposedPts: -5,
+    },
+
+    orderbook: {
+      /** Imbalance ranges around mid (%). Measured over min(range, snapshot coverage). */
+      imbalanceRangesPct: [0.5, 1] as number[],
+      /** |imbalance| above this = a bid (or ask) imbalance (−1…1 scale). Uses the first range. */
+      imbalanceThreshold: 0.2,
+      /** Wall detection: levels grouped into buckets of bucketPct % of price… */
+      bucketPct: 0.05,
+      /** …a wall = bucket notional > wallMult × the side's average bucket, and ≥ minWallUsd. */
+      wallMult: 5,
+      minWallUsd: 100_000,
+      maxWallsPerSide: 5,
+      /** Ignore levels farther than this from mid (%). */
+      wallMaxDistPct: 2,
+      /** Same wall next run with ≥ this fraction of its size = "persists". */
+      persistMinFrac: 0.5,
+      /** Points: imbalance on the trade's side / against it. */
+      imbalanceAlignedPts: 3,
+      imbalanceOpposedPts: -3,
+      /** Pre-Pump: extra points when the bid (ask) imbalance supports the pump (dump). */
+      prePumpImbalancePts: 4,
+      /** Opposing wall between entry and entry + wallAheadAtr × ATR(15m) in the trade direction (breakout-type strategies). */
+      wallAheadAtr: 1,
+      wallAheadPts: -6,
+      breakoutStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      /** Supporting wall within wallBehindAtr × ATR(15m) below a long's zone (above a short's). Persisting walls only. */
+      wallBehindAtr: 0.5,
+      wallBehindPts: 4,
+      /** Liquidity Sweep: a wall within sweepWallAtr × ATR(15m) of the swept level. */
+      sweepWallAtr: 0.3,
+      sweepWallPts: 5,
+      /** Wall events (new / eaten / pulled) are kept this many days (Mongo TTL). */
+      eventRetentionDays: 30,
+    },
+
+    positioning: {
+      /** Ranking window (days) and extreme band: top / bottom extremePct % of that window. */
+      windowDays: 30,
+      extremePct: 10,
+      /** Fewer history points than this → metric unknown (no factor). 30 days × 12 = 360. */
+      minHistoryPoints: 100,
+      /** Contrarian strategies: + points when the crowd (global account ratio) is extreme on the OTHER side. */
+      contrarianStrategies: ["funding_squeeze", "liquidity_sweep"] as string[],
+      crowdAgainstPts: 6,
+      /** Any strategy: − points when joining a crowd that is extreme on the SAME side. */
+      crowdWithPts: -3,
+      /** Momentum (breakout-type) strategies: + points when taker flow is extreme in the trade direction. */
+      momentumStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      takerWithPts: 3,
+    },
+
+    spotflow: {
+      /** Window = last 4 closed 15m bars (1h); baseline = median hourly ratio of the last 168 1h bars (7 days). */
+      windowBars: 4,
+      baselineHours: 168,
+      /** Baseline needs this fraction of aligned futures/spot hours. */
+      minAlignedFrac: 0.8,
+      /** spike = window ratio ÷ baseline. ≥ futuresSpike → futures-driven; ≤ spotSpike → spot-driven. */
+      futuresSpike: 1.5,
+      spotSpike: 0.7,
+      /** Only judged when the window moved ≥ this (%) in the trade direction. */
+      minMovePct: 0.5,
+      /** Points (any strategy) when the move into the signal was spot-driven / futures-driven. */
+      spotDrivenPts: 4,
+      futuresDrivenPts: -4,
+      /** Pre-Pump: extra points for a spot-driven move. */
+      prePumpSpotPts: 3,
+    },
+  },
+
+  /** Website/backtest "with vs without" table: boolean feature keys starting with these prefixes. */
+  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1"] as string[], minSignals: 10 },
 
   // ───────────── Confluence ─────────────
   confluence: {
@@ -254,6 +517,59 @@ export const ENGINE_CONFIG = {
     maxCostR: 0.25,
   },
 
+  // ───────────── Structural targets + "is the path clear?" (targets.ts) ─────────────
+  targets: {
+    /**
+     * "fixed" = TPs exactly as each strategy computes them (R multiples / range heights).
+     * "structure" = TP1/TP2 moved to the nearest real levels (PDH/PDL, PWH/PWL, equal highs/lows,
+     * unbroken 4H/1H swings, 1H order blocks, round numbers, live order-book walls). Entry and stop never change.
+     */
+    mode: "fixed" as "fixed" | "structure",
+    /** Per-strategy override of `mode`. */
+    byStrategy: {
+      // 2026-11-30 A/B (40 coins × 180d): structure ≥ fixed in BOTH halves for these four.
+      trend_pullback: "structure",
+      breakout_retest: "structure",
+      session_breakout: "structure",
+      relative_strength: "structure",
+    } as Partial<Record<StrategyName, "fixed" | "structure">>,
+    /** Points per level source. Levels within `mergeAtr1h` × ATR(1H) merge; 2+ independent kinds (swings ≈ daily/weekly H/L count once) → +1 (max 3). */
+    strength: { pw: 3, pd: 2, equal: 2, swing4h: 2, swing1h: 1, ob1h: 1, round: 1, wall: 1 } as Record<string, number>,
+    mergeAtr1h: 0.2,
+    /** Swing lookbacks (bars). A swing only counts while no later candle traded through it. */
+    swing4hLookback: 180,
+    swing4hPivot: 3,
+    swing1hLookback: 168,
+    /** 1H order block: last opposite candle before an impulse whose body ≥ obImpulseAtr × ATR(1H); unmitigated only. */
+    ob1hLookback: 120,
+    obImpulseAtr: 1.5,
+    /** Round numbers: step = 10^floor(log10(price)) × roundStepFrac (SOL 183 → 50, BTC 95k → 5000). */
+    roundStepFrac: 0.5,
+    /** Targets sit this × ATR(15m) BEFORE the level (price often turns just short of it). */
+    frontRunAtr: 0.1,
+    /** TP1 = first level (strength ≥ tp1MinStrength) at least tp1MinR away, at most tp1MaxR. Otherwise the strategy's TP1. */
+    tp1MinR: 1,
+    tp1MaxR: 2.5,
+    tp1MinStrength: 1,
+    /**
+     * TP2 = first level with strength ≥ tp2MinStrength beyond TP1 (≤ tp2MaxR). If it sits below antiLate.minRR the
+     * signal is rejected — the real room is too small. No such level → the strategy's TP2, kept ≥ tp2MinGapR R beyond TP1.
+     */
+    tp2MinStrength: 2,
+    tp2MaxR: 4,
+    tp2MinGapR: 0.3,
+    /**
+     * "Is the path clear?" — a level of strength ≥ minStrength between the entry zone and minRoomR from entry →
+     * signal rejected (status rejected_rr). Works in both modes; it never moves levels.
+     */
+    pathFilter: { enabled: false, minRoomR: 1, minStrength: 2 },
+    /**
+     * "Open sky": no strength ≥ pathFilter.minStrength level ahead at all (new highs / lows). Confidence + this.
+     * 2026-11-30 A/B: +0.14R/trade, PF 1.36 vs −0.05R for the rest. Factor `tgt_open_sky`.
+     */
+    openSkyPts: 8,
+  },
+
   // ───────────── Dedup / cooldown ─────────────
   cooldown: {
     /** Same symbol + strategy + direction is silenced for this long after a signal. */
@@ -264,13 +580,107 @@ export const ENGINE_CONFIG = {
 
   // ───────────── Lifecycle ─────────────
   lifecycle: {
-    /** Fraction closed at TP1; the rest runs to TP2 with stop moved to breakeven + `beOffsetR`. */
+    /** Fraction closed at TP1 (0.5 = 50%); the rest runs to TP2 / trailing stop / breakeven. */
     tp1ClosePct: 0.5,
-    beOffsetR: 0.1,
+    /** After TP1 the stop moves to entry + this many R. 0 = exactly the entry (fill) price. */
+    beOffsetR: 0,
+    /** Trailing stop on the remainder after TP1: best extreme since TP1 ∓ `trailAtrMult` × ATR(15m at signal time). Moves only in the profit direction, never worse than breakeven. */
+    trailEnabled: true,
+    trailAtrMult: 1.5,
     /** A filled trade still open after this long is closed at market (status "timeout"). */
     maxHoldHours: 48,
     /** Max open/pending signals updated per run (Binance load). */
     maxUpdatesPerRun: 40,
+  },
+
+  // ───────────── Risk manager (sits between anti-late and Telegram/DB) ─────────────
+  risk: {
+    /** Master switch. false = the risk manager is skipped entirely (signals go out as before). */
+    enabled: true,
+    /** Default on/off per filter. The website's Risk page overrides these (stored in MongoDB). */
+    filters: {
+      btcKillSwitch: true,
+      extremeVol: true,
+      correlation: true,
+      exposure: true,
+      sector: true,
+      lossStreak: true,
+      news: true,
+    },
+
+    btc: {
+      symbol: "BTCUSDT",
+      /** Live: 1m candles fetched per run for the kill-switch. Backtest uses 5m. */
+      liveInterval: "1m",
+      liveCandles: 30,
+      /** Window (min) for the sharp-move check: close vs window high (drop) / window low (pump). */
+      windowMin: 15,
+      /** Drop ≥ this (%) inside the window → block new LONG signals. */
+      dropPct: 2.5,
+      /** Pump ≥ this (%) inside the window → block new SHORT signals. */
+      pumpPct: 2.5,
+      /** How long the kill-switch blocks (min) after the LAST detection (re-detection extends it). */
+      pauseMin: 60,
+      /** Extreme volatility: BTC ATR(atrPeriod, 1H) > atrMult × its SMA(atrAvgPeriod) → only grades in `extremeVolAllowedGrades`. */
+      atrPeriod: 14,
+      atrAvgPeriod: 50,
+      atrMult: 2,
+      extremeVolAllowedGrades: ["A"] as string[],
+    },
+
+    exposure: {
+      /** Active (pending/open/tp1) ENTRY signals in one direction. */
+      maxSameDirection: 4,
+      /** Active ENTRY signals in total. */
+      maxTotal: 8,
+      /** Active ENTRY signals per sector (sectors.json). */
+      maxPerSector: 2,
+      /** Whether symbols missing from sectors.json ("other") also obey maxPerSector. */
+      limitUnknownSector: false,
+      /** When a limit is hit, a higher-grade newcomer replaces the weakest NOT-yet-filled active signal. */
+      replaceWeaker: true,
+    },
+
+    correlation: {
+      /** 1H close-to-close returns over this many hours (168 = 7 days). */
+      lookbackHours: 168,
+      /** Pearson correlation above this counts as "correlated". */
+      threshold: 0.85,
+      /** Block when correlated with at least this many active same-direction signals. */
+      blockAtCount: 2,
+      /** Downgrade one grade (A→B, B→C) when correlated with this many (0 = never downgrade). */
+      downgradeAtCount: 1,
+      /** Fewer overlapping return points than this → correlation treated as unknown (not blocked). */
+      minPoints: 100,
+    },
+
+    lossStreak: {
+      /** This many consecutive SL closes → pause. */
+      count: 4,
+      /** Pause length (min) counted from the last SL. */
+      pauseMin: 120,
+    },
+
+    news: {
+      /** Block new signals from `beforeMin` before to `afterMin` after each event. */
+      beforeMin: 30,
+      afterMin: 30,
+      /** Telegram notice this many minutes before the event (and warning to active signal threads). */
+      noticeMin: 60,
+      /** Optional calendar feed (ForexFactory-format JSON). Manual events (events.json + website) always apply. */
+      feedEnabled: true,
+      feedUrl: "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+      feedRefreshHours: 6,
+      /** Feed events kept: these countries, "High" impact, title containing one of the keywords (case-insensitive). */
+      feedCountries: ["USD"] as string[],
+      feedKeywords: ["CPI", "FOMC", "Federal Funds", "Non-Farm", "PPI", "Powell", "Core PCE", "GDP"] as string[],
+    },
+
+    /** Blocked signals are simulated in the background (no Telegram) to show what the filter cost or saved. */
+    shadow: {
+      enabled: true,
+      maxUpdatesPerRun: 20,
+    },
   },
 
   // ───────────── Backtest ─────────────

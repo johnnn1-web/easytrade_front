@@ -4,6 +4,10 @@
  *   npm run backtest:engine                                   # CORE_20, last 180 days
  *   npm run backtest:engine -- --days 90 --symbols BTCUSDT,ETHUSDT,SOLUSDT
  *   npm run backtest:engine -- --csv                          # also write features + labels CSV (ML)
+ *   npm run backtest:engine -- --no-risk                      # skip the risk-layer comparison run
+ *
+ * By default it runs twice — WITHOUT and WITH the risk manager (same code as live) — and prints
+ * them side by side, plus every risk filter's block count and what the blocked signals WOULD have done.
  *
  * Output per strategy: signals, fill rate, win rate, avg R (net of costs), profit factor,
  * max drawdown, avg time to TP1 — attributed by participation and by primary strategy,
@@ -16,7 +20,7 @@ import { runEngineBacktest } from "../backtest/engine-backtest";
 import { loadSymbolHistory, type SymbolHistory } from "../backtest/engine-data";
 import { CACHE_DIR, CORE_20, loadCandles } from "../backtest/live-strategies";
 import { ENGINE_CONFIG, STRATEGY_LABELS } from "../signal-engine/config";
-import { breakdown, type StrategySummary } from "../signal-engine/stats";
+import { breakdown, summarize, type StrategySummary, type TradeRow } from "../signal-engine/stats";
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -27,6 +31,21 @@ const cfg = ENGINE_CONFIG;
 const days = Number(arg("days") ?? cfg.backtest.days);
 const symbols = (arg("symbols")?.split(",") ?? CORE_20).map((s) => s.trim().toUpperCase());
 const writeCsv = process.argv.includes("--csv");
+const withRisk = cfg.risk.enabled && !process.argv.includes("--no-risk");
+
+function compare(base: StrategySummary, risk: StrategySummary): void {
+  const lines: [string, (s: StrategySummary) => string][] = [
+    ["signals", (s) => String(s.signals)],
+    ["filled / closed", (s) => `${s.filled} / ${s.closed}`],
+    ["win rate", (s) => `${fmt(s.winRate, 1)}%`],
+    ["avg R", (s) => fmt(s.avgR, 3)],
+    ["total R", (s) => fmt(s.totalR, 1)],
+    ["profit factor", (s) => fmt(s.profitFactor)],
+    ["max drawdown R", (s) => fmt(s.maxDrawdownR, 1)],
+  ];
+  console.log(`\nRISK LAYER COMPARISON\n${"".padEnd(18)}${"without risk".padStart(14)}${"with risk".padStart(14)}`);
+  for (const [name, f] of lines) console.log(`${name.padEnd(18)}${f(base).padStart(14)}${f(risk).padStart(14)}`);
+}
 
 const fmt = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : x === Infinity ? "∞" : "—");
 
@@ -91,6 +110,31 @@ async function main(): Promise<void> {
   console.log(`\r  simulated ${result.steps} steps in ${((Date.now() - t0) / 1000).toFixed(0)}s`);
 
   const stats = breakdown(result.trades);
+
+  let riskReport: Record<string, unknown> | null = null;
+  if (withRisk) {
+    const t1 = Date.now();
+    const btc5m = await loadCandles("BTCUSDT", "5m", start - 86_400_000, end);
+    const riskRun = runEngineBacktest(histories, btc1h, start, end, cfg, (pct) => process.stdout.write(`\r  simulating with risk layer ${(pct * 100).toFixed(0)}%`), { btc5m });
+    console.log(`\r  simulated risk run in ${((Date.now() - t1) / 1000).toFixed(0)}s          `);
+    const riskStats = breakdown(riskRun.trades);
+    compare(stats.overall, riskStats.overall);
+
+    const byReason: Record<string, TradeRow[]> = {};
+    for (const b of riskRun.blocked) if (b.kind === "entry") (byReason[b.riskReason ?? "?"] ??= []).push(b);
+    console.log(`\nBLOCKED BY FILTER (simulated anyway — negative "would-be R" = the filter saved R)`);
+    console.log(`${"filter".padEnd(16)}${"blocked".padStart(8)}${"closed".padStart(8)}${"win".padStart(8)}${"avgR".padStart(8)}${"would-be R".padStart(12)}  verdict`);
+    const filterRows: Record<string, StrategySummary> = {};
+    for (const [reason, rows] of Object.entries(byReason).sort((a, b) => b[1].length - a[1].length)) {
+      const s = summarize(rows);
+      filterRows[reason] = s;
+      const verdict = s.closed < 10 ? "too few" : s.totalR < 0 ? "helps" : "hurts";
+      console.log(`${reason.padEnd(16)}${String(s.signals).padStart(8)}${String(s.closed).padStart(8)}${`${fmt(s.winRate, 0)}%`.padStart(8)}${fmt(s.avgR, 3).padStart(8)}${fmt(s.totalR, 1).padStart(12)}  ${verdict}`);
+    }
+    console.log(`Replaced by better setup: ${riskRun.replaced}. Downgraded: ${riskRun.trades.filter((t) => t.riskAction === "downgrade").length}.`);
+    console.log("Pause time (15m steps):", riskRun.pauseSteps);
+    riskReport = { overall: riskStats.overall, byGrade: riskStats.byGrade, filters: filterRows, replaced: riskRun.replaced, pauseSteps: riskRun.pauseSteps };
+  }
   const label = (k: string) => STRATEGY_LABELS[k as keyof typeof STRATEGY_LABELS] ?? k;
   console.log(`\nCosts: ${cfg.backtest.roundTripCostPct}% round trip, deducted in R. R = net result per filled trade.`);
   console.log("Regime bars:", result.regimeBars);
@@ -106,7 +150,7 @@ async function main(): Promise<void> {
   await mkdir(outDir, { recursive: true });
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
   const jsonFile = path.join(outDir, `backtest-${stamp}.json`);
-  await writeFile(jsonFile, JSON.stringify({ days, symbols, config: cfg, stats, decisions: result.decisions, trades: result.trades }, null, 1));
+  await writeFile(jsonFile, JSON.stringify({ days, symbols, config: cfg, stats, risk: riskReport, decisions: result.decisions, trades: result.trades }, null, 1));
   console.log(`\nSaved ${jsonFile}`);
 
   if (writeCsv) {

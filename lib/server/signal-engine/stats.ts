@@ -18,6 +18,8 @@ export interface TradeRow {
   filledAt: number | null;
   tp1At: number | null;
   closedAt: number | null;
+  /** Factor values at signal time (for the factor with/without table). */
+  features?: Record<string, unknown>;
 }
 
 export interface StrategySummary {
@@ -37,7 +39,7 @@ export interface StrategySummary {
   avgMinutesToTp1: number | null;
 }
 
-const FINAL_FILLED = new Set(["tp2", "be", "sl", "timeout"]);
+const FINAL_FILLED = new Set(["tp2", "be", "trail", "sl", "timeout"]);
 
 export function summarize(rows: TradeRow[]): StrategySummary {
   const filled = rows.filter((r) => r.filledAt !== null);
@@ -104,4 +106,60 @@ export function breakdown(allRows: TradeRow[]): StatsBreakdown {
     byStrategyRegime: mapValues(groupBy(rows, (r) => r.strategies), (list) => mapValues(groupBy(list, (r) => [r.regime]), summarize)),
     byGrade: mapValues(groupBy(rows, (r) => [r.grade]), summarize),
   };
+}
+
+export interface AgreementSummary {
+  /** Signals where the strategy took part. */
+  total: number;
+  /** % of them where at least one OLD strategy agreed. */
+  agreeRatePct: number;
+  /** Performance with an old strategy agreeing vs without. */
+  withOld: StrategySummary;
+  withoutOld: StrategySummary;
+}
+
+/**
+ * For each new strategy: how often an old strategy agreed with it (same confluence group)
+ * and how those signals performed compared with the ones it sent without old support.
+ */
+export function agreementStats(allRows: TradeRow[], isNew: (s: StrategyName) => boolean): Record<string, AgreementSummary> {
+  const rows = allRows.filter((r) => r.kind === "entry");
+  const out: Record<string, AgreementSummary> = {};
+  const names = [...new Set(rows.flatMap((r) => r.strategies))].filter(isNew);
+  for (const name of names) {
+    const mine = rows.filter((r) => r.strategies.includes(name));
+    const withOld = mine.filter((r) => r.strategies.some((s) => !isNew(s)));
+    const withoutOld = mine.filter((r) => !r.strategies.some((s) => !isNew(s)));
+    out[name] = {
+      total: mine.length,
+      agreeRatePct: mine.length ? (withOld.length / mine.length) * 100 : 0,
+      withOld: summarize(withOld),
+      withoutOld: summarize(withoutOld),
+    };
+  }
+  return out;
+}
+
+export interface FactorStat {
+  factor: string;
+  with: StrategySummary;
+  without: StrategySummary;
+  /** avg R with − avg R without (null when either side has < minSignals closed trades). */
+  edgeR: number | null;
+}
+
+/**
+ * "Does this data source help?" — for every BOOLEAN feature whose key starts with one of `prefixes`:
+ * performance of ENTRY signals where it was true vs false. Rows without the feature (data missing,
+ * provider off) are left out of both sides.
+ */
+export function factorStats(allRows: TradeRow[], prefixes: string[], minSignals = 10): FactorStat[] {
+  const rows = allRows.filter((r) => r.kind === "entry" && r.features);
+  const keys = new Set<string>();
+  for (const r of rows) for (const [k, v] of Object.entries(r.features!)) if (typeof v === "boolean" && prefixes.some((p) => k.startsWith(p))) keys.add(k);
+  return [...keys].sort().map((factor) => {
+    const yes = summarize(rows.filter((r) => r.features![factor] === true));
+    const no = summarize(rows.filter((r) => r.features![factor] === false));
+    return { factor, with: yes, without: no, edgeR: yes.closed >= minSignals && no.closed >= minSignals ? yes.avgR - no.avgR : null };
+  });
 }
