@@ -628,6 +628,14 @@ export const ENGINE_CONFIG = {
       extremeVolAllowedGrades: ["A"] as string[],
     },
 
+    /**
+     * LIVE only: signals created before this moment are invisible to the risk manager (exposure limits, correlation,
+     * loss streak). They are still tracked and counted in stats. Set when the risk layer first went live in prod
+     * (2026-11-30 deploy): the 21 signals opened earlier without it would otherwise block everything until they time out.
+     * null = count everything. The backtest ignores it.
+     */
+    liveSince: "2026-11-30T02:20:00Z" as string | null,
+
     exposure: {
       /** Active (pending/open/tp1) ENTRY signals in one direction. */
       maxSameDirection: 4,

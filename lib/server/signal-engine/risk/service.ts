@@ -54,7 +54,8 @@ export async function getRiskOverview(days: number) {
   ]);
 
   // 🔇 Silent (DB-only) signals are not exposure and not today's Telegram P&L.
-  const active = activeAll.filter(audible);
+  const liveSince = cfg.risk.liveSince ? Date.parse(cfg.risk.liveSince) : -Infinity;
+  const active = activeAll.filter((d) => audible(d) && new Date(d.createdAt).getTime() >= liveSince);
   const closedToday = closedAll.filter(audible);
   const byReason = new Map<string, RiskFilterStat>();
   for (const b of blockedRange) {

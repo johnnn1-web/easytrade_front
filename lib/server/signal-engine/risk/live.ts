@@ -111,15 +111,17 @@ export async function runRiskLive(
     EngineSignal.find({ sent: true, kind: "entry", status: { $in: CLOSED_FINAL }, netR: { $ne: null }, closedAt: { $ne: null } })
       .sort({ closedAt: -1 })
       .limit(200)
-      .select({ closedAt: 1, netR: 1, status: 1, strategies: 1 })
-      .lean<Pick<EngineSignalDoc, "closedAt" | "netR" | "status" | "strategies">[]>(),
+      .select({ closedAt: 1, netR: 1, status: 1, strategies: 1, createdAt: 1 })
+      .lean<Pick<EngineSignalDoc, "closedAt" | "netR" | "status" | "strategies" | "createdAt">[]>(),
     loadEvents(cfg, now, stateDoc, errors),
   ]);
-  // Silent (DB-only) trades don't feed the loss streak or the exposure limits.
+  // Silent (DB-only) trades and trades from before the risk layer went live don't feed the loss streak or the exposure limits.
+  const liveSince = R.liveSince ? Date.parse(R.liveSince) : -Infinity;
   const closed: ClosedTrade[] = closedDocs
-    .filter((d) => !isSilentGroup(cfg, (d.strategies ?? []) as StrategyName[]))
+    .filter((d) => !isSilentGroup(cfg, (d.strategies ?? []) as StrategyName[]) && new Date(d.createdAt as Date).getTime() >= liveSince)
     .map((d) => ({ closedAt: d.closedAt!.getTime(), netR: d.netR!, status: d.status }));
-  const active = activeEntries(book.entries, cfg);
+  const audible = activeEntries(book.entries, cfg);
+  const active = audible.filter((e) => e.createdAt >= liveSince);
 
   const { state, notices, btc } = stepRiskState(
     prev,
@@ -128,7 +130,8 @@ export async function runRiskLive(
       btc1h,
       closed,
       events,
-      active: active.map((a) => ({ id: a.id, symbol: a.symbol, direction: a.direction, telegramMessageId: a.telegramMessageId })),
+      // Every posted active signal (old ones too) gets news / pause warnings in its thread.
+      active: audible.map((a) => ({ id: a.id, symbol: a.symbol, direction: a.direction, telegramMessageId: a.telegramMessageId })),
     },
     now,
     cfg,
