@@ -66,6 +66,36 @@ function findZone(input: StrategyInput, d: Direction): ZoneHit | null {
   return null;
 }
 
+/**
+ * Shape of the 1H pullback after the last impulse (long: swing low → later swing high; short mirrored).
+ * Pullback = 1H bars after the impulse end. Measured to tell a healthy pullback from a reversal:
+ *   depth        — retracement as a fraction of the impulse (1 = back at the impulse start)
+ *   structBroken — a 1H CLOSE beyond the impulse start (the higher low / lower high is gone)
+ *   volRatio     — avg volume of pullback bars ÷ avg volume of impulse bars (> 1 = heavy, distribution-like)
+ */
+export function pullbackShape(input: StrategyInput, d: Direction): { depth: number; structBroken: boolean; volRatio: number | null; bars: number } | null {
+  const { c1h } = input.data;
+  const { h1 } = input.ind;
+  const s = sign(d);
+  const end = (s === 1 ? h1.swingHighs : h1.swingLows).at(-1);
+  if (!end) return null;
+  const start = (s === 1 ? h1.swingLows : h1.swingHighs).filter((x) => x.index < end.index).at(-1);
+  if (!start) return null;
+  const range = Math.abs(end.price - start.price);
+  if (!(range > 0)) return null;
+
+  const pb = c1h.slice(end.index + 1);
+  const impulse = c1h.slice(start.index + 1, end.index + 1);
+  const extreme = pb.length ? (s === 1 ? Math.min(...pb.map((c) => c.low)) : Math.max(...pb.map((c) => c.high))) : end.price;
+  const depth = (s * (end.price - extreme)) / range;
+  const structBroken = pb.some((c) => s * (c.close - start.price) < 0);
+  const avg = (xs: typeof c1h) => (xs.length ? xs.reduce((a, c) => a + c.volume, 0) / xs.length : NaN);
+  const vi = avg(impulse);
+  const vp = avg(pb);
+  const volRatio = vi > 0 && Number.isFinite(vp) ? vp / vi : null;
+  return { depth, structBroken, volRatio, bars: pb.length };
+}
+
 function evaluate(symbol: string, input: StrategyInput): Signal | null {
   const { data, ind, cfg } = input;
   const p = cfg.strategies.trend_pullback;
@@ -108,6 +138,17 @@ function evaluate(symbol: string, input: StrategyInput): Signal | null {
   const tp1 = swingTarget ?? mid + s * p.tp1FallbackR * risk;
 
   const adx = last(ind.h4.adx);
+  const shape = pullbackShape(input, d);
+  const shapeFactors = shape
+    ? {
+        tp_pb_depth: round(shape.depth, 3),
+        tp_pb_vol_ratio: shape.volRatio === null ? null : round(shape.volRatio, 3),
+        tp_pb_bars: shape.bars,
+        tp_deep: shape.depth > p.shape.deepFib,
+        tp_struct_broken: shape.structBroken,
+        ...(shape.volRatio === null ? {} : { tp_pb_heavy: shape.volRatio > p.shape.heavyVolRatio }),
+      }
+    : {};
   return buildEntry({
     input,
     strategy: "trend_pullback",
@@ -133,6 +174,7 @@ function evaluate(symbol: string, input: StrategyInput): Signal | null {
       tp_engulf: engulf,
       tp_break: Boolean(brk),
       tp_ema50_1h: round(ema50_1h, 8),
+      ...shapeFactors,
     },
   });
 }

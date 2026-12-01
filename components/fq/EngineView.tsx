@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useEngineMarket, useEngineSignals, useEngineStats, useRunEngine, useUpdateEngineStrategies } from "@/hooks/useEngine";
-import { ApiError, type EngineStatsResponse, type EngineStrategySummary, type EngineStrategyId } from "@/lib/api";
+import { ApiError, type EngineLossBucket, type EngineStatsResponse, type EngineStrategySummary, type EngineStrategyId } from "@/lib/api";
 import { formatDate, formatPrice } from "@/lib/format";
 import { pairLabel, signed } from "@/lib/fq";
 import { cn } from "@/lib/utils";
@@ -516,6 +516,66 @@ function PositioningPanel() {
   );
 }
 
+function LossCell({ b, closed }: { b: EngineLossBucket; closed: number }) {
+  if (!b.n) return <td className="px-3 py-2 text-right text-muted-foreground tabular-nums">—</td>;
+  return (
+    <td className="px-3 py-2 text-right tabular-nums">
+      {b.n} <span className="text-muted-foreground">({closed ? Math.round((b.n / closed) * 100) : 0}%)</span>
+      <span className="block text-xs text-muted-foreground">
+        {signed(b.sumR, 1, "R")}
+        {b.medianMinutes !== null && ` · ~${b.medianMinutes < 120 ? `${Math.round(b.medianMinutes)}m` : `${(b.medianMinutes / 60).toFixed(1)}h`}`}
+      </span>
+    </td>
+  );
+}
+
+function LossTypesPanel({ data }: { data: EngineStatsResponse }) {
+  const label = (k: string) => (k === "all" ? "Hammasi" : data.strategies.find((st) => st.id === k)?.label ?? k);
+  const rows = Object.entries(data.lossTypes ?? {})
+    .filter(([, v]) => v.closed > 0)
+    .sort((a, b) => (a[0] === "all" ? -1 : b[0] === "all" ? 1 : b[1].closed - a[1].closed));
+  if (!rows.length) return null;
+  const th = "px-3 py-2 text-right font-medium";
+  return (
+    <Panel title="Zarar turlari: qanday yutqazdik" bodyClassName="p-0">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Har bir strategiya bo&apos;yicha zararli savdolar turi</caption>
+          <thead className="border-b border-border text-xs text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-3 py-2 text-left font-medium">Strategiya</th>
+              <th scope="col" className={th}>Yopildi</th>
+              <th scope="col" className={th}>Yutuq</th>
+              <th scope="col" className={th}>Darhol xato</th>
+              <th scope="col" className={th}>Qaytarib berdi</th>
+              <th scope="col" className={th}>Sekin zarar</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {rows.map(([k, v]) => (
+              <tr key={k} className={k === "all" ? "font-medium" : undefined}>
+                <th scope="row" className="px-3 py-2 text-left font-normal">{label(k)}</th>
+                <td className="px-3 py-2 text-right tabular-nums">{v.closed}</td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {v.wins}
+                  <span className="block text-xs text-muted-foreground">{signed(v.winR, 1, "R")}</span>
+                </td>
+                <LossCell b={v.instant} closed={v.closed} />
+                <LossCell b={v.gave_back} closed={v.closed} />
+                <LossCell b={v.slow} closed={v.closed} />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        Darhol xato = narx biz tomonga 0.3R ham yurmagan (yolg&apos;on break / reversal). Qaytarib berdi = ≥ 1R yurib, keyin stopga qaytgan.
+        Sekin zarar = qolganlari. Kichik matn: jami R · fill&apos;dan yopilishgacha median vaqt.
+      </p>
+    </Panel>
+  );
+}
+
 function FactorStatsPanel({ data }: { data: EngineStatsResponse }) {
   if (!data.factorStats.length) return null;
   return (
@@ -645,6 +705,7 @@ export function EngineView() {
       <ProvidersPanel />
       <OrderBookPanel />
       <PositioningPanel />
+      {data && <LossTypesPanel data={data} />}
       {data && <FactorStatsPanel data={data} />}
 
       {data && (

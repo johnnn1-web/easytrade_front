@@ -163,6 +163,26 @@ describe("stepRiskState", () => {
     expect(broken.state.pauses).toHaveLength(0);
   });
 
+  it("direction brake: N SL in one direction within the window → pause only that side", () => {
+    const brake: EngineConfig = { ...cfg, risk: { ...cfg.risk, dirStreak: { enabled: true, count: 3, windowMin: 240, pauseMin: 120 } } };
+    const sl = (i: number, direction: "long" | "short") => ({ closedAt: T0 + i * 30 * M1, netR: -1, status: "sl", direction });
+    const closed = [sl(0, "short"), sl(1, "long"), sl(2, "short"), sl(3, "short")];
+    const now = T0 + 100 * M1;
+    const off = stepRiskState(emptyRiskState(), { ...noInputs, closed }, now, cfg, { ...ALL_ON, lossStreak: false });
+    expect(off.state.pauses.some((p) => p.kind === "dir_streak")).toBe(false);
+
+    const on = stepRiskState(emptyRiskState(), { ...noInputs, closed }, now, brake, { ...ALL_ON, lossStreak: false });
+    const pauses = on.state.pauses.filter((p) => p.kind === "dir_streak");
+    expect(pauses).toHaveLength(1);
+    expect(pauses[0]!.side).toBe("short");
+    expect(pauses[0]!.until).toBe(T0 + 90 * M1 + 120 * M1);
+    expect(on.notices.some((n) => n.kind === "broadcast" && n.text.includes("Direction brake — short"))).toBe(true);
+
+    // SLs older than the window don't count; the pause ends at until.
+    const late = stepRiskState(on.state, { ...noInputs, closed }, T0 + 90 * M1 + 120 * M1 + 1, brake, { ...ALL_ON, lossStreak: false });
+    expect(late.state.pauses.some((p) => p.kind === "dir_streak")).toBe(false);
+  });
+
   it("news: notice 1h before, pause ±30 min, nothing when the filter is off", () => {
     const ev = { id: "cpi", title: "US CPI", time: T0 + 13 * H1 + 30 * M1 };
     const pre = stepRiskState(emptyRiskState(), { ...noInputs, events: [ev] }, ev.time - 55 * M1, cfg, ALL_ON);

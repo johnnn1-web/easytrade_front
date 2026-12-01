@@ -126,8 +126,12 @@ export const ENGINE_CONFIG = {
   strategies: {
     trend_pullback: {
       enabled: true,
-      /** 4H context: EMA50 vs EMA200 direction and ADX(14) above this. */
-      adxMin: 20,
+      /**
+       * 4H context: EMA50 vs EMA200 direction and ADX(14) above this.
+       * 20 → 30 on 2026-12-02: ADX < 30 pullbacks lost in both halves of both coin sets, ≥ 35 won in all four
+       * (`npm run backtest:analyst -- --set strategies.trend_pullback.adxMin=30`). Weak trends = chop.
+       */
+      adxMin: 30,
       /** 1H EMA band the pullback must reach. */
       emaBandFast: 20,
       emaBandSlow: 50,
@@ -149,10 +153,20 @@ export const ENGINE_CONFIG = {
       /** TP1 falls back to this many R when no swing high sits between 0.5R and TP2. */
       tp1FallbackR: 1,
       baseConfidence: 55,
+      /**
+       * Pullback-vs-reversal factors (measured only, no points): shape of the 1H pullback after the last impulse.
+       * tp_deep = retraced more than `deepFib` of the impulse; tp_pb_heavy = pullback avg volume > `heavyVolRatio` × impulse avg volume.
+       */
+      shape: { deepFib: 0.786, heavyVolRatio: 1 },
     },
 
     pre_pump: {
       enabled: true,
+      /**
+       * Silent since 2026-12-02 (still runs, saved and tracked on /engine, not posted): negative in both halves of
+       * both coin sets even with the 1H gate (13 coins −20R, 9 other coins −13R; long and short).
+       */
+      telegram: false,
       /** Bollinger(20, 2) on 15m. */
       bbPeriod: 20,
       bbStd: 2,
@@ -498,7 +512,9 @@ export const ENGINE_CONFIG = {
   },
 
   /** Website/backtest "with vs without" table: boolean feature keys starting with these prefixes. */
-  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1", "mkt_with", "mkt_against", "mkt_late_long", "usdtd_with", "usdtd_against"] as string[], minSignals: 10 },
+  factorStats: { prefixes: ["df_", "sf_rsi_div", "sf_cvd_div", "tgt_open_sky", "tgt_room_lt1", "mkt_with", "mkt_against", "mkt_late_long", "usdtd_with", "usdtd_against", "tp_", "an_"] as string[], minSignals: 10 },
+  /** Loss types (stats only): instant = MFE < instantMfeR (never went our way), gave_back = MFE ≥ gaveBackMfeR, else slow. */
+  lossTypes: { instantMfeR: 0.3, gaveBackMfeR: 1 },
 
   // ───────────── Confluence ─────────────
   confluence: {
@@ -603,6 +619,99 @@ export const ENGINE_CONFIG = {
     usdtd: { withPp: 0.04, againstPp: -0.03, withPts: 5, againstPts: -5 },
   },
 
+  // ───────────── Chart analyst (analyst/) ─────────────
+  /**
+   * Reads the whole chart once per symbol per cycle (1D/4H/1H structure, premium/discount + stretch, OI × price,
+   * breadth) → bias −100…+100, phase, levels, scenarios. Strategies get it as `input.analysis`; every signal gets
+   * `an_*` factors and a "📊 Chart tahlili" block in Telegram. MEASURE FIRST: all points are 0 and the gate is off
+   * until `npm run backtest:analyst` shows a stable effect in both halves.
+   */
+  analyst: {
+    enabled: true,
+    /** Swing pivot strength per timeframe; seqWeight = share of the HH/HL sequence in the score (rest = BOS/CHoCH state). */
+    structure: { pivot1d: 2, pivot4h: 3, pivot1h: 3, seqWeight: 0.4 },
+    /** Bias weights (re-normalised when a component is missing, e.g. no OI or no breadth). */
+    weights: { d1: 0.3, h4: 0.3, h1: 0.15, flow: 0.15, market: 0.1 },
+    location: {
+      /** Dealing range = high/low of the last N 4H bars (60 = 10 days) / N daily bars. */
+      range4hBars: 60,
+      range1dBars: 30,
+      /** pd4h ≥ premium = expensive (bad for a long); ≤ discount = cheap (bad for a short). */
+      premium: 0.75,
+      discount: 0.25,
+      /** "Good location": long at pd4h ≤ goodLong, short at pd4h ≥ goodShort. */
+      goodLong: 0.45,
+      goodShort: 0.55,
+    },
+    /** Stretch from the mean: (price − EMA50 4H) / ATR 4H and (price − EMA20 1H) / ATR 1H. */
+    extension: { overextAtr4h: 3, overextAtr1h: 2.5 },
+    flow: {
+      /** OI × price thresholds (%): a move / OI change smaller than this counts as flat. */
+      price4hPct: 0.75,
+      oi4hPct: 1.5,
+      price24hPct: 2,
+      oi24hPct: 3,
+      w4h: 0.6,
+      w24h: 0.4,
+      /** Funding (frac) at/above crowdedLong = longs crowded; at/below crowdedShort = shorts crowded. */
+      crowdedLong: 0.0005,
+      crowdedShort: -0.0003,
+      /** Flow score shift against the crowded side (contrarian). */
+      crowdPenalty: 0.3,
+    },
+    phase: {
+      /** |bias| below this = range. */
+      neutralBias: 25,
+      /** A 4H / 1H CHoCH at most this many bars old is "fresh". */
+      chochFreshBars4h: 6,
+      chochFreshBars1h: 8,
+    },
+    /** |an_align| ≥ this → an_with / an_against. */
+    alignThreshold: 30,
+    /** Levels shown as resistance / support need at least this strength (targets.strength scale). */
+    levels: { minStrength: 2 },
+    /**
+     * Confidence points per flag. 0 = measure only. Set from `npm run backtest:analyst`, never by feel.
+     * 2026-12-02 notes: an_overextended / an_extended (strong momentum) did BETTER on both coin sets
+     * (+0.08…0.09R vs −0.04…−0.10R) — chasing strength worked, "buy the dip" did not. an_with (trade with
+     * the whole-chart bias) gave no edge. Not weighted yet: confidence only orders signals, and the gate
+     * already removes the main loser group.
+     */
+    points: {
+      with: 0,
+      against: 0,
+      htfAgainst: 0,
+      chochAgainst: 0,
+      badLocation: 0,
+      goodLocation: 0,
+      overextended: 0,
+      oiWith: 0,
+      oiWeak: 0,
+      crowdedWith: 0,
+      extended: 0,
+    },
+    /**
+     * Hard filters on ENTRY signals (status rejected_rr, note says which). `strategies` empty = all.
+     *   minAlign   reject an_align < minAlign (trade against the whole-chart bias). null = off.
+     *              2026-12-02 (13 coins × 180d): NOT supported — counter-bias trades did no worse. Keep off.
+     *   h1Against  reject when the 1H structure (BOS/CHoCH state) points against the trade, i.e. the pullback
+     *              is still running — wait until 1H has broken back in the trade direction.
+     *              2026-12-02, raw engine, real gate run (`npm run backtest:analyst -- --gate h1`):
+     *                13 coins × 180d   −112.0R → −23.5R  (halves −110.9 → −63.5 | −1.1 → +40.0), PF 0.92 → 0.98
+     *                9 other coins × 170d (out-of-sample)  −10.0R → +16.4R  (−52.1 → −32.4 | +42.1 → +48.8)
+     *              Losing trades it removes were worse in BOTH directions (long and short) and both halves.
+     *   chochWith4h  reject when a FRESH 4H CHoCH (≤ phase.chochFreshBars4h bars) points in the trade direction —
+     *              the new trend has not proven itself yet (no higher low / lower high after the break).
+     *              Post-hoc: 462 such trades −97R, negative in all four halves. Real run on top of h1Against:
+     *                13 coins −23.5R → +29.0R · 9 other coins +16.4R → +59.9R (every half better).
+     *   All three changes of 2026-12-02 together (h1Against + chochWith4h + trend_pullback.adxMin 30 + pre_pump silent):
+     *     13 coins × 180d  −112.0R → +86.5R, PF 0.92 → 1.20, win 43% → 48%, halves +34.7 / +51.8
+     *     9 other coins    −10.0R → +56.9R, PF 0.99 → 1.22, win 43% → 49%, halves +7.6 / +49.3
+     *     ~50% fewer signals. Same time window for both sets → re-check on new data before trusting fully.
+     */
+    gate: { enabled: true, minAlign: null as number | null, h1Against: true, chochWith4h: true, strategies: [] as string[] },
+  },
+
   // ───────────── Dedup / cooldown ─────────────
   cooldown: {
     /** Same symbol + strategy + direction is silenced for this long after a signal. */
@@ -622,6 +731,11 @@ export const ENGINE_CONFIG = {
     trailAtrMult: 1.5,
     /** A filled trade still open after this long is closed at market (status "timeout"). */
     maxHoldHours: 48,
+    /**
+     * Time stop (before TP1 only): still not at +minMfeR after `afterMin` minutes from the fill → close at market
+     * (status "timeout"). Aimed at "instant" losers that never move our way. `strategies` empty = all.
+     */
+    timeStop: { enabled: false, afterMin: 120, minMfeR: 0.5, strategies: [] as string[] },
     /** Max open/pending signals updated per run (Binance load). */
     maxUpdatesPerRun: 40,
   },
@@ -704,6 +818,13 @@ export const ENGINE_CONFIG = {
       /** Pause length (min) counted from the last SL. */
       pauseMin: 120,
     },
+
+    /**
+     * Direction brake: ≥ `count` SL closes in ONE direction within `windowMin` → new signals in that direction
+     * are blocked until last SL + `pauseMin`. Targets correlated clusters (e.g. 2026-11-30: 33 pullback shorts
+     * into a bounce, −23R). Off until a backtest proves it (`npm run backtest:dirbrake`).
+     */
+    dirStreak: { enabled: false, count: 3, windowMin: 240, pauseMin: 240 },
 
     news: {
       /** Block new signals from `beforeMin` before to `afterMin` after each event. */

@@ -32,6 +32,7 @@ const REASON_LABEL: Record<string, string> = {
   max_total: "Jami limit",
   max_sector: "Sektor limiti",
   loss_streak: "Ketma-ket SL",
+  dir_streak: "Yo'nalish tormozi",
   news: "Makro yangilik",
 };
 

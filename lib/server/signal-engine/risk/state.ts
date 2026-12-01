@@ -6,6 +6,7 @@
  *   btc_dump / btc_pump  — stateful: detected sharp BTC move, lasts `pauseMin` after the last detection
  *   extreme_vol          — while BTC 1H ATR > atrMult × its average (only allowed grades pass)
  *   loss_streak          — N SL closes in a row, until last SL + pauseMin
+ *   dir_streak           — N SL closes in ONE direction within windowMin → that direction, until last SL + pauseMin
  *   news                 — inside [event − beforeMin, event + afterMin]
  * Pauses that appear → "paused" notice; pauses that disappear → "resumed" notice.
  */
@@ -14,7 +15,7 @@ import type { EngineConfig } from "../config";
 import type { Direction } from "../types";
 import { atrRatio, detectSharpMoves } from "./market";
 
-export type PauseKind = "btc_dump" | "btc_pump" | "extreme_vol" | "loss_streak" | "news";
+export type PauseKind = "btc_dump" | "btc_pump" | "extreme_vol" | "loss_streak" | "dir_streak" | "news";
 export type RiskFilterName = keyof EngineConfig["risk"]["filters"];
 export type RiskFilters = Record<RiskFilterName, boolean>;
 
@@ -46,6 +47,8 @@ export interface ClosedTrade {
   closedAt: number;
   netR: number;
   status: string;
+  /** Needed by the direction brake; trades without it are ignored there. */
+  direction?: Direction;
 }
 
 export interface MacroEvent {
@@ -85,6 +88,7 @@ export const PAUSE_LABEL: Record<PauseKind, string> = {
   btc_pump: "BTC sharp pump",
   extreme_vol: "BTC extreme volatility",
   loss_streak: "Loss streak",
+  dir_streak: "Direction brake",
   news: "Macro event",
 };
 
@@ -103,6 +107,8 @@ function pausedText(p: Pause): string {
       return `⚠️ <b>BTC extreme volatility — only Grade ${p.allowGrades?.join("/") ?? "A"} signals</b>\n${p.reason}`;
     case "loss_streak":
       return `🛑 <b>Loss streak — signals paused${until}</b>\n${p.reason}`;
+    case "dir_streak":
+      return `🛑 <b>Direction brake — ${p.side === "all" ? "all" : p.side} signals paused${until}</b>\n${p.reason}`;
     case "news":
       return `⏸ <b>Signals paused — ${p.reason}</b>${until}`;
   }
@@ -187,6 +193,31 @@ export function stepRiskState(
           reason: `${streak} stop losses in a row`,
         });
       }
+    }
+  }
+
+  // ── Direction brake ──
+  const D = R.dirStreak;
+  if (D.enabled && D.count > 0) {
+    for (const side of ["long", "short"] as const) {
+      const sls = inputs.closed.filter((c) => c.direction === side && c.status === "sl" && c.closedAt <= now && c.closedAt > now - D.windowMin * MIN);
+      const carried = prev.pauses.find((p) => p.kind === "dir_streak" && p.side === side);
+      if (sls.length >= D.count) {
+        const lastSl = Math.max(...sls.map((c) => c.closedAt));
+        const until = lastSl + D.pauseMin * MIN;
+        if (until > now) {
+          pauses.push({
+            key: carried?.key ?? `dir_streak:${side}:${lastSl}`,
+            kind: "dir_streak",
+            side,
+            since: carried?.since ?? lastSl,
+            until,
+            reason: `${sls.length} ${side.toUpperCase()} stop losses within ${D.windowMin} min`,
+          });
+          continue;
+        }
+      }
+      if (carried && carried.until !== null && carried.until > now) pauses.push(carried);
     }
   }
 

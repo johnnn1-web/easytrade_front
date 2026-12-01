@@ -11,7 +11,7 @@ import { sendTelegramMessage } from "../../services/telegram.service";
 import type { Candle } from "../../types/index";
 import type { SignalBook } from "../book";
 import { isSilentGroup, type EngineConfig, type StrategyName } from "../config";
-import type { Decision, MarketData } from "../types";
+import type { Decision, Direction, MarketData } from "../types";
 import { activeEntries, applyRisk, type RiskSummary } from "./manager";
 import { hourlyReturns } from "./market";
 import { fetchCalendarFeed, manualFileEvents } from "./news";
@@ -111,15 +111,15 @@ export async function runRiskLive(
     EngineSignal.find({ sent: true, kind: "entry", status: { $in: CLOSED_FINAL }, netR: { $ne: null }, closedAt: { $ne: null } })
       .sort({ closedAt: -1 })
       .limit(200)
-      .select({ closedAt: 1, netR: 1, status: 1, strategies: 1, createdAt: 1 })
-      .lean<Pick<EngineSignalDoc, "closedAt" | "netR" | "status" | "strategies" | "createdAt">[]>(),
+      .select({ closedAt: 1, netR: 1, status: 1, strategies: 1, createdAt: 1, direction: 1 })
+      .lean<Pick<EngineSignalDoc, "closedAt" | "netR" | "status" | "strategies" | "createdAt" | "direction">[]>(),
     loadEvents(cfg, now, stateDoc, errors),
   ]);
   // Silent (DB-only) trades and trades from before the risk layer went live don't feed the loss streak or the exposure limits.
   const liveSince = R.liveSince ? Date.parse(R.liveSince) : -Infinity;
   const closed: ClosedTrade[] = closedDocs
     .filter((d) => !isSilentGroup(cfg, (d.strategies ?? []) as StrategyName[]) && new Date(d.createdAt as Date).getTime() >= liveSince)
-    .map((d) => ({ closedAt: d.closedAt!.getTime(), netR: d.netR!, status: d.status }));
+    .map((d) => ({ closedAt: d.closedAt!.getTime(), netR: d.netR!, status: d.status, direction: d.direction as Direction }));
   const audible = activeEntries(book.entries, cfg);
   const active = audible.filter((e) => e.createdAt >= liveSince);
 

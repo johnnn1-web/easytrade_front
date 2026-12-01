@@ -272,6 +272,7 @@ export function planFromDoc(doc: EngineSignalDoc): TradePlan {
     expiresAt: doc.expiresAt.getTime(),
     invalidation: (doc.invalidation as Invalidation | null) ?? null,
     atr15m: doc.atr15m ?? null,
+    strategy: doc.primaryStrategy,
   };
 }
 

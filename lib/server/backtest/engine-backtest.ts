@@ -124,6 +124,8 @@ export interface BacktestSignal extends TradeRow {
   /** Risk manager outcome (risk-enabled runs only). */
   riskAction?: string | null;
   riskReason?: string | null;
+  /** The simulated plan (entries only) — lets a study replay the lifecycle with other rules. */
+  plan?: TradePlan;
 }
 
 export interface BacktestRiskOptions {
@@ -187,7 +189,6 @@ export function runEngineBacktest(
   let id = 0;
   let steps = 0;
   const first = Math.ceil(start / M15) * M15;
-  const holdBars = Math.ceil((cfg.lifecycle.maxHoldHours * 3_600_000 + cfg.antiLate.expiryMin * 60_000) / M5) + 2;
 
   for (let t = first; t <= end; t += M15) {
     steps += 1;
@@ -226,7 +227,7 @@ export function runEngineBacktest(
       const closed: ClosedTrade[] = trades
         .slice(-400)
         .filter((x) => x.filledAt !== null && x.closedAt !== null && x.closedAt <= t && x.netR !== null && FINAL_FILLED.has(x.status) && !isSilentGroup(cfg, x.strategies))
-        .map((x) => ({ closedAt: x.closedAt!, netR: x.netR!, status: x.status }));
+        .map((x) => ({ closedAt: x.closedAt!, netR: x.netR!, status: x.status, direction: x.direction as "long" | "short" }));
       const step = stepRiskState(
         riskState,
         { btcFast: closedAt(riskOpts.btc5m, t, 12), btc1h: closedAt(btc1h, t, cfg.history["1h"]), closed, events, active: [] },
@@ -248,7 +249,7 @@ export function runEngineBacktest(
     for (const d of decisions) decisionsCount[d.status] = (decisionsCount[d.status] ?? 0) + 1;
 
     for (const [d, entry] of created) {
-      const trade = simulate(d, entry, histories, t, holdBars, cfg, timeline);
+      const trade = simulate(d, entry, histories, t, cfg, timeline);
       trade.riskAction = d.risk?.action ?? null;
       trade.riskReason = d.risk?.reason ?? null;
       trades.push(trade);
@@ -266,7 +267,7 @@ export function runEngineBacktest(
     for (const d of decisions) {
       if (d.status !== "risk_blocked") continue;
       const ghost: BookEntry = { id: "ghost", symbol: d.group.symbol, direction: d.group.direction, kind: d.group.kind, strategies: d.group.strategies, grade: d.group.grade, createdAt: t, expiresAt: d.group.expiresAt, status: "pending" };
-      const trade = simulate(d, ghost, histories, t, holdBars, cfg, new Map());
+      const trade = simulate(d, ghost, histories, t, cfg, new Map());
       trade.riskAction = "block";
       trade.riskReason = d.risk?.reason ?? null;
       blocked.push(trade);
@@ -289,7 +290,6 @@ function simulate(
   entry: BookEntry,
   histories: SymbolHistory[],
   t: number,
-  holdBars: number,
   cfg: EngineConfig,
   timeline: Map<BookEntry, { state: TradeState }>,
 ): BacktestSignal {
@@ -323,13 +323,9 @@ function simulate(
     expiresAt: g.expiresAt,
     invalidation: p.invalidation,
     atr15m: g.atr15m,
+    strategy: p.strategy,
   };
-  const i5 = lowerBound(h.c5m, t, (c) => c.openTime);
-  const future5m = h.c5m.slice(i5, i5 + holdBars);
-  const invSource = p.invalidation?.timeframe === "1h" ? h.c1h : h.c15m;
-  const iInv = lowerBound(invSource, t, (c) => c.openTime);
-  const futureInv = invSource.slice(iInv, iInv + 200);
-  const { state } = advanceLifecycle(plan, initialState(plan), future5m, futureInv, cfg);
+  const state = replayPlan(plan, h, cfg);
   timeline.set(entry, { state });
 
   return {
@@ -342,5 +338,18 @@ function simulate(
     closedAt: state.closedAt,
     mfeR: state.mfeR,
     maeR: state.maeR,
+    plan,
   };
+}
+
+/** Runs one plan through the lifecycle on the symbol's 5m candles after `plan.createdAt`. */
+export function replayPlan(plan: TradePlan, h: SymbolHistory, cfg: EngineConfig): TradeState {
+  const t = plan.createdAt;
+  const holdBars = Math.ceil((cfg.lifecycle.maxHoldHours * 3_600_000 + cfg.antiLate.expiryMin * 60_000) / M5) + 2;
+  const i5 = lowerBound(h.c5m, t, (c) => c.openTime);
+  const future5m = h.c5m.slice(i5, i5 + holdBars);
+  const invSource = plan.invalidation?.timeframe === "1h" ? h.c1h : h.c15m;
+  const iInv = lowerBound(invSource, t, (c) => c.openTime);
+  const futureInv = invSource.slice(iInv, iInv + 200);
+  return advanceLifecycle(plan, initialState(plan), future5m, futureInv, cfg).state;
 }

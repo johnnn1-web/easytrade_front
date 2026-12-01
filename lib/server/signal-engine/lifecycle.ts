@@ -14,6 +14,9 @@
  * price) but keeps the planned R unit, so a fill right next to the stop cannot turn fees or a stop
  * into −100R (it loses at most −1R; the costs are also measured against the planned risk).
  *
+ * Time stop (cfg.lifecycle.timeStop, off by default): an OPEN trade (before TP1) whose MFE is still below
+ * `minMfeR` `afterMin` minutes after the fill is closed at that candle's close (status "timeout").
+ *
  * Conservative intrabar rules: when SL and TP are both inside one candle, SL wins; the trailing
  * stop is checked with the level known BEFORE the candle, then moved using that candle's extreme.
  */
@@ -36,6 +39,8 @@ export interface TradePlan {
   invalidation: Invalidation | null;
   /** ATR(15m) at signal time — trailing-stop distance unit. null/0 disables trailing for this trade. */
   atr15m?: number | null;
+  /** Primary strategy (for strategy-scoped lifecycle rules such as the time stop). */
+  strategy?: string;
 }
 
 export interface TradeState {
@@ -103,6 +108,8 @@ export function advanceLifecycle(
   const s = plan.direction === "long" ? 1 : -1;
   const L = cfg.lifecycle;
   const maxHoldMs = L.maxHoldHours * 3_600_000;
+  const TS = L.timeStop;
+  const timeStopOn = TS.enabled && (TS.strategies.length === 0 || (plan.strategy !== undefined && TS.strategies.includes(plan.strategy)));
   const close = (status: TradeStatus, at: number, r: number) => {
     state.status = status;
     state.closedAt = at;
@@ -205,6 +212,16 @@ export function advanceLifecycle(
     }
 
     state.lastProcessed = c.closeTime;
+    if (
+      timeStopOn &&
+      state.status === "open" &&
+      state.filledAt !== null &&
+      c.closeTime - state.filledAt >= L.timeStop.afterMin * 60_000 &&
+      state.mfeR < L.timeStop.minMfeR
+    ) {
+      close("timeout", c.closeTime, r(c.close));
+      break;
+    }
     if (state.filledAt !== null && c.closeTime - state.filledAt >= maxHoldMs) {
       const openR = r(c.close);
       close("timeout", c.closeTime, state.status === "tp1" ? pct * tp1R + (1 - pct) * openR : openR);

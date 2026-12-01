@@ -52,6 +52,8 @@ export interface StrategyInput {
   cfg: EngineConfig;
   /** Cross-symbol view of the same cycle (BTC 15m, RS watchlist, …). Absent → cross-symbol strategies stay silent. */
   ctx?: MarketContext;
+  /** Whole-chart read of this symbol (analyst/): bias, phase, structure, location, OI × price, levels. */
+  analysis?: import("./analyst").ChartRead | null;
 }
 
 /** Relative-strength watchlist entry (strategy 7). */

@@ -3,6 +3,7 @@ import { plannedRisk, type LifecycleEvent, type TradePlan, type TradeState } fro
 import { rewardRisk } from "./pipeline";
 import { marketLine } from "./breadth";
 import { formatExplanation, strategyWhy } from "./explain";
+import { formatChartRead } from "./analyst/explain";
 import type { GroupedSignal } from "./types";
 
 function esc(text: string): string {
@@ -48,9 +49,10 @@ export function formatEntryCore(g: GroupedSignal): string {
   ].join("\n");
 }
 
-/** "Nega kirildi" block (why / confirmations / risks), Uzbek. */
+/** "Nega kirildi" block (why / confirmations / risks) + "📊 Chart tahlili" (analyst), Uzbek. */
 export function formatEntryWhy(g: GroupedSignal): string {
-  return formatExplanation(g, esc);
+  const chart = formatChartRead(g.factors, g.direction, esc, fmtPrice);
+  return chart ? `${formatExplanation(g, esc)}\n\n${chart}` : formatExplanation(g, esc);
 }
 
 export function formatEntry(g: GroupedSignal): string {

@@ -17,6 +17,7 @@ import { STRATEGIES } from "./strategies";
 import { sign } from "./strategies/helpers";
 import { applyTargets } from "./targets";
 import { marketView } from "./breadth";
+import { analystFactors, analystGate, analyzeChart, type ChartRead } from "./analyst";
 import type { Decision, DecisionStatus, Direction, FactorValue, GroupedSignal, MarketContext, MarketData, Signal } from "./types";
 
 export interface SymbolEvaluation {
@@ -28,6 +29,8 @@ export interface SymbolEvaluation {
   ran: StrategyName[];
   signals: Signal[];
   common: Record<string, FactorValue>;
+  /** Whole-chart read (null when the analyst is off or data is too short). */
+  analysis?: ChartRead | null;
   errors: string[];
 }
 
@@ -42,9 +45,17 @@ export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: Market
   const ind = computeIndicators(data, cfg);
   const regime = detectRegime(data.c4h, ind.h4, cfg);
   const ran = strategiesFor(regime.regime, cfg);
-  const input = { data, ind, regime: regime.regime, cfg, ctx };
   const signals: Signal[] = [];
   const errors: string[] = [];
+  let analysis: ChartRead | null = null;
+  if (cfg.analyst.enabled) {
+    try {
+      analysis = analyzeChart(data, ind, cfg, ctx);
+    } catch (error) {
+      errors.push(`${data.symbol} analyst: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const input = { data, ind, regime: regime.regime, cfg, ctx, analysis };
 
   for (const name of ran) {
     let sig: Signal | null = null;
@@ -65,11 +76,12 @@ export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: Market
     const mkt = marketView(sig, ctx, cfg);
     const support = supportingFactors(sig, data, ind, cfg);
     const extra = dataFactors(sig, data, ind, cfg);
+    const an = analystFactors(sig, analysis, cfg);
     signals.push({
       ...sig,
-      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points + mkt.points + (tgt?.factors.tgt_open_sky === true ? cfg.targets.openSkyPts : 0))),
-      reasons: [...sig.reasons, ...(tgt?.reasons ?? []), ...mkt.reasons, ...support.reasons, ...extra.reasons],
-      factors: { ...sig.factors, ...(tgt?.factors ?? {}), ...mkt.factors, ...support.factors, ...extra.factors, tgt_blocked_note: tgt?.blocked ?? null },
+      confidence: Math.max(0, Math.min(100, sig.confidence + support.points + extra.points + mkt.points + an.points + (tgt?.factors.tgt_open_sky === true ? cfg.targets.openSkyPts : 0))),
+      reasons: [...sig.reasons, ...(tgt?.reasons ?? []), ...mkt.reasons, ...an.reasons, ...support.reasons, ...extra.reasons],
+      factors: { ...sig.factors, ...(tgt?.factors ?? {}), ...mkt.factors, ...an.factors, ...support.factors, ...extra.factors, tgt_blocked_note: tgt?.blocked ?? null },
     });
   }
 
@@ -82,6 +94,7 @@ export function evaluateSymbol(data: MarketData, cfg: EngineConfig, ctx?: Market
     ran,
     signals,
     common: commonFactors(data, ind, regime, cfg),
+    analysis,
     errors,
   };
 }
@@ -175,7 +188,10 @@ export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number,
     for (const sig of fresh.filter((x) => x.kind === "entry")) {
       const rr = rewardRisk(sig);
       const cost = costInR(sig, cfg);
-      if (typeof sig.factors.tgt_blocked_note === "string") {
+      const gate = analystGate(sig, cfg);
+      if (gate) {
+        push({ status: "rejected_rr", group: buildGroup(ev, [sig], cfg), note: gate }, isSeen(sig));
+      } else if (typeof sig.factors.tgt_blocked_note === "string") {
         push({ status: "rejected_rr", group: buildGroup(ev, [sig], cfg), note: `path blocked: ${sig.factors.tgt_blocked_note} (< ${cfg.targets.pathFilter.minRoomR}R)` }, isSeen(sig));
       } else if (!(rr >= cfg.antiLate.minRR)) {
         push({ status: "rejected_rr", group: buildGroup(ev, [sig], cfg), note: `R:R ${rr.toFixed(2)} < ${cfg.antiLate.minRR}` }, isSeen(sig));

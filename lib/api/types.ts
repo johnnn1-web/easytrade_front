@@ -70,7 +70,24 @@ export interface EngineStatsResponse {
   }[];
   agreement: Record<string, EngineAgreementSummary>;
   factorStats: { factor: string; with: EngineStrategySummary; without: EngineStrategySummary; edgeR: number | null }[];
+  /** How trades lost: instant (never went our way) / gave_back (≥1R then stop) / slow. Key "all" + primary strategy. */
+  lossTypes: Record<string, EngineLossTypeSummary>;
   telegram: { configured: boolean; enabled: boolean };
+}
+
+export interface EngineLossBucket {
+  n: number;
+  sumR: number;
+  medianMinutes: number | null;
+}
+
+export interface EngineLossTypeSummary {
+  closed: number;
+  wins: number;
+  winR: number;
+  instant: EngineLossBucket;
+  gave_back: EngineLossBucket;
+  slow: EngineLossBucket;
 }
 
 export interface EngineAgreementSummary {
@@ -126,7 +143,7 @@ export type RiskFilterId = "btcKillSwitch" | "extremeVol" | "correlation" | "exp
 
 export interface RiskPause {
   key: string;
-  kind: "btc_dump" | "btc_pump" | "extreme_vol" | "loss_streak" | "news";
+  kind: "btc_dump" | "btc_pump" | "extreme_vol" | "loss_streak" | "dir_streak" | "news";
   label: string;
   side: "long" | "short" | "all";
   allowGrades?: string[];

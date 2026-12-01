@@ -3,7 +3,7 @@ import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { isTelegramConfigured } from "../services/telegram.service";
 import { ENGINE_CONFIG, STRATEGY_LABELS, isNewStrategy, strategyTelegram, type Regime, type StrategyName } from "./config";
 import { liveConfig } from "./settings";
-import { agreementStats, breakdown, factorStats, type AgreementSummary, type FactorStat, type StatsBreakdown, type TradeRow } from "./stats";
+import { agreementStats, breakdown, factorStats, lossTypeBreakdown, type AgreementSummary, type FactorStat, type LossTypeSummary, type StatsBreakdown, type TradeRow } from "./stats";
 
 export function docToRow(doc: EngineSignalDoc): TradeRow {
   return {
@@ -20,6 +20,7 @@ export function docToRow(doc: EngineSignalDoc): TradeRow {
     tp1At: doc.tp1At?.getTime() ?? null,
     closedAt: doc.closedAt?.getTime() ?? null,
     features: (doc.features as Record<string, unknown> | undefined) ?? {},
+    mfeR: doc.mfeR ?? 0,
   };
 }
 
@@ -34,6 +35,8 @@ export interface EngineStatsResponse {
   agreement: Record<string, AgreementSummary>;
   /** Signals WITH vs WITHOUT each boolean data factor. */
   factorStats: FactorStat[];
+  /** How trades lost (instant / gave back / slow), overall + per primary strategy. */
+  lossTypes: Record<string, LossTypeSummary>;
   telegram: { configured: boolean; enabled: boolean };
 }
 
@@ -57,6 +60,7 @@ export async function getEngineStats(days: number): Promise<EngineStatsResponse>
     stats: breakdown(rows),
     agreement: agreementStats(rows, (n) => isNewStrategy(cfg, n)),
     factorStats: factorStats(rows, cfg.factorStats.prefixes, cfg.factorStats.minSignals),
+    lossTypes: lossTypeBreakdown(rows, cfg.lossTypes),
     filtered,
     watches: { total: watches.length, upgraded: watches.filter((d) => d.status === "upgraded").length },
     strategies: (Object.keys(STRATEGY_LABELS) as StrategyName[]).map((id) => ({

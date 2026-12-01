@@ -6,7 +6,7 @@ import { decide, lateReason, type SymbolEvaluation } from "../signal-engine/pipe
 import { detectRegime } from "../signal-engine/regime";
 import { breakoutRetest } from "../signal-engine/strategies/breakout-retest";
 import { liquiditySweep } from "../signal-engine/strategies/liquidity-sweep";
-import { summarize } from "../signal-engine/stats";
+import { lossType, summarize } from "../signal-engine/stats";
 import type { MarketData, Signal, StrategyInput } from "../signal-engine/types";
 import type { Candle } from "../types/index";
 
@@ -147,6 +147,38 @@ describe("lifecycle", () => {
     const { state } = advanceLifecycle(plan, initialState(plan), fivem, inv, cfg);
     expect(state.status).toBe("invalidated");
   });
+
+  describe("time stop", () => {
+    const withTs = (strategies: string[] = []): EngineConfig => ({
+      ...cfg,
+      lifecycle: { ...cfg.lifecycle, timeStop: { enabled: true, afterMin: 30, minMfeR: 0.5, strategies } },
+    });
+    // Fill at 100 (risk 2), then drift sideways: MFE 0.25R (high 100.5), never TP / SL.
+    const drift = [m5(0, 100.3, 100.3, 99.8, 100), ...Array.from({ length: 10 }, (_, k) => m5(k + 1, 100, 100.5, 99.6, 99.8))];
+
+    it("is off by default", () => {
+      expect(advanceLifecycle(plan, initialState(plan), drift, [], cfg).state.status).toBe("open");
+    });
+
+    it("closes a stalled trade at the candle close once afterMin passed", () => {
+      const { state } = advanceLifecycle(plan, initialState(plan), drift, [], withTs());
+      expect(state.status).toBe("timeout");
+      const held = state.closedAt! - state.filledAt!;
+      expect(held).toBeGreaterThanOrEqual(30 * 60_000);
+      expect(held).toBeLessThan(35 * 60_000);
+      expect(state.resultR).toBeCloseTo((99.8 - 100) / 2);
+    });
+
+    it("leaves a trade that already reached minMfeR", () => {
+      const moved = [drift[0]!, m5(1, 100, 101.2, 99.9, 100.2), ...drift.slice(2)];
+      expect(advanceLifecycle(plan, initialState(plan), moved, [], withTs()).state.status).toBe("open");
+    });
+
+    it("applies only to the listed strategies", () => {
+      expect(advanceLifecycle({ ...plan, strategy: "liquidity_sweep" }, initialState(plan), drift, [], withTs(["trend_pullback"])).state.status).toBe("open");
+      expect(advanceLifecycle({ ...plan, strategy: "trend_pullback" }, initialState(plan), drift, [], withTs(["trend_pullback"])).state.status).toBe("timeout");
+    });
+  });
 });
 
 describe("pipeline decisions", () => {
@@ -276,5 +308,14 @@ describe("stats", () => {
     expect(s.profitFactor).toBeCloseTo(3.5 / 2);
     expect(s.maxDrawdownR).toBeCloseTo(2);
     expect(s.avgMinutesToTp1).toBe(1);
+  });
+
+  it("classifies losses by MFE", () => {
+    const th = { instantMfeR: 0.3, gaveBackMfeR: 1 };
+    expect(lossType({ netR: 1, mfeR: 2 }, th)).toBeNull();
+    expect(lossType({ netR: null, mfeR: 0 }, th)).toBeNull();
+    expect(lossType({ netR: -1, mfeR: 0.1 }, th)).toBe("instant");
+    expect(lossType({ netR: -1, mfeR: 0.6 }, th)).toBe("slow");
+    expect(lossType({ netR: -0.05, mfeR: 1.2 }, th)).toBe("gave_back");
   });
 });

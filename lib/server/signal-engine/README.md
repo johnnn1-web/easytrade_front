@@ -6,8 +6,8 @@ early-warning WATCH signals. It runs next to the old pipelines (`/api/signals/ru
 ```
 cron-job.org (every 1 min) ─▶ POST /api/engine/run ─▶ runner.ts
   universe (24h vol > $20M, top 40) ─▶ data/live.ts (REST; 4H/1H/15m/OI cached until next close)
-  for each symbol: regime.ts ─▶ strategies allowed for the regime ─▶ factors.ts (+confidence)
-  pipeline.decide: cooldown ─▶ R:R + cost ─▶ conflict ─▶ confluence A/B/C ─▶ anti-late ─▶ hourly cap
+  for each symbol: analyst (chart read) ─▶ regime.ts ─▶ strategies allowed for the regime ─▶ factors.ts (+confidence)
+  pipeline.decide: cooldown ─▶ chart gate ─▶ R:R + cost ─▶ conflict ─▶ confluence A/B/C ─▶ anti-late ─▶ hourly cap
   book.applyDecisions ─▶ MongoDB (EngineSignal) + Telegram
   lifecycle.advanceLifecycle on 5m candles ─▶ TP1/TP2/SL/BE/EXPIRED/INVALIDATED replies
 ```
@@ -67,7 +67,7 @@ Units: **%** = percent (2 = 2%), **frac** = fraction (0.0005 = 0.05%), **ATR** =
 ### strategies.trend_pullback
 | Key | Default | Meaning |
 |---|---|---|
-| `adxMin` | 20 | 4H ADX floor for the trend context. |
+| `adxMin` | 30 | 4H ADX floor for the trend context (20 until 2026-12-02, see Chart analyst). |
 | `emaBandFast` / `emaBandSlow` | 20 / 50 | 1H EMA band the pullback must reach. EMA50 is also the invalidation. |
 | `fibLow` / `fibHigh` | 0.382 / 0.618 | Alternative zone: retracement of the last 1H impulse. |
 | `swingPivot1h` | 3 | Bars each side for 1H swings (impulse, TP1 target). |
@@ -331,6 +331,75 @@ Runs after each strategy, before the supporting factors. It never changes the en
   `tgt_room_lt1`, `tgt_path_blocked`, plus `tgt_tp1_src` / `tgt_tp2_src` / `tgt_tp1_r` / `tgt_tp2_r` in structure mode.
 - **A/B:** `npm run backtest:targets` runs fixed / fixed+path / structure / structure+path, splits the period into
   halves, breaks results down per strategy, and shows outcome by room bucket.
+
+## Chart analyst (`analyst/`, config `analyst.*`)
+
+Reads the **whole chart** of each symbol once per cycle, before the strategies run, and turns it into one
+conclusion. Strategies receive it as `input.analysis`. Every signal stores it as `an_*` features (DB, backtest,
+the website with/without table via the `an_` prefix), and Telegram shows a "📊 Chart tahlili" block under "Nega kirildi".
+
+```
+1D (from closed 4H) ┐
+4H                  ├─ structure: BOS/CHoCH state + HH/HL sequence ─┐
+1H                  ┘                                                ├─ bias −100…+100 ─ phase ─ levels / scenarios
+OI × price 4h/24h + funding crowding ── flow ───────────────────────┤
+breadth (ctx) ── market ─────────────────────────────────────────────┘
+location: premium/discount in the 4H/1D range · stretch: ATR distance to 4H EMA50 / 1H EMA20
+```
+
+| File | Role |
+|---|---|
+| `analyst/structure.ts` | `readStructure` (confirmed swings only, no look-ahead), `dailyFrom4h` (complete UTC days) |
+| `analyst/flow.ts` | `oiQuadrant`: new_longs / short_covering / new_shorts / long_liquidation / oi_build / oi_flush; `fundingCrowd` |
+| `analyst/index.ts` | `analyzeChart` → `ChartRead`; `analystFactors` (per signal); `analystGate` |
+| `analyst/explain.ts` | Uzbek text from the `an_*` factors (bias, structure, location, OI, scenarios, conclusion) |
+
+Phases: `range` (|bias| < 25), `reversal` (fresh 4H CHoCH), `extended` (≥ 3 ATR from 4H EMA50 in the bias direction),
+`pullback` (1H structure against the bias or price under 1H EMA20), `impulse`.
+
+**Measured, not assumed** (`npm run backtest:analyst`, raw engine, 2026-12-02):
+
+| Finding | 13 coins × 180d | 9 other coins × 170d |
+|---|---|---|
+| Entry while **1H structure is against the trade** (pullback still running) | 701 trades, −82R, worse in both halves and both directions | worse in both halves |
+| **Gate `h1Against` on** (real run, not post-hoc) | −112.0R → **−23.5R** (halves −110.9 → −63.5, −1.1 → +40.0) | −10.0R → **+16.4R** (−52.1 → −32.4, +42.1 → +48.8) |
+| `an_overextended` (strong momentum) | +0.080R vs −0.098R | +0.087R vs −0.038R |
+| Trade with the whole-chart bias (`an_with`) | no edge | no edge |
+| `minAlign` gate (block counter-bias) | no edge at any threshold | — |
+
+So the gate `h1Against` is **on**; `minAlign` and all points stay off. The lesson the data gives: wait until 1H has
+broken back in the trade direction; strength continues more often than dips get bought.
+
+**Round 2 (same day), every change tested by a real run on both coin sets:**
+
+| Change | Why | 13 coins × 180d | 9 other coins × 170d |
+|---|---|---|---|
+| baseline (h1Against on) | | −23.5R, PF 0.98 | +16.4R, PF 1.03 |
+| + gate `chochWith4h` | fresh 4H CHoCH in the trade direction: 462 trades −97R, negative in all 4 halves | +29.0R | +59.9R |
+| + `trend_pullback.adxMin` 20 → 30 | ADX < 30 pullbacks lost in all 4 halves, ≥ 35 won in all 4 | +66.7R | +37.7R |
+| + `pre_pump` silent | negative in all 4 halves even after the gate | −0.2R | +31.3R |
+| **all together (live default)** | | **+86.5R, PF 1.20, win 48%** (halves +34.7 / +51.8) | **+56.9R, PF 1.22, win 49%** (+7.6 / +49.3) |
+
+About half as many signals. Long went from −66R to ≈ 0 (set A) and +33R (set B); short stayed positive. Both sets cover
+the same months (Jun–Nov 2026, mostly falling market) and the thresholds were picked on them, so treat this as
+promising, not proven: watch live results and re-run `npm run backtest:analyst` on new months.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `analyst.enabled` | true | Master switch (off → no `an_*` factors, no gate). |
+| `structure.pivot1d/4h/1h` / `seqWeight` | 2 / 3 / 3 / 0.4 | Swing pivots; share of the HH/HL sequence in a timeframe score. |
+| `weights` | d1 .3, h4 .3, h1 .15, flow .15, market .1 | Bias weights (re-normalised when a part is missing). |
+| `location.range4hBars` / `range1dBars` | 60 / 30 | Dealing range for premium/discount. |
+| `location.premium` / `discount` | 0.75 / 0.25 | `an_premium_long` / `an_discount_short`. |
+| `extension.overextAtr4h` / `overextAtr1h` | 3 / 2.5 | `an_overextended` and the `extended` phase. |
+| `flow.price4hPct/oi4hPct/price24hPct/oi24hPct` | 0.75 / 1.5 / 2 / 3 | OI × price thresholds (smaller = flat). |
+| `flow.crowdedLong` / `crowdedShort` | 0.0005 / −0.0003 | Funding crowding (frac). |
+| `alignThreshold` | 30 | `an_with` / `an_against`. |
+| `points.*` | 0 | Confidence per flag — measure only. |
+| `gate.enabled` / `h1Against` / `chochWith4h` / `minAlign` / `strategies` | true / true / true / null / [] | Hard filters (rejected_rr, note says why). |
+
+Run: `npm run backtest:analyst [-- --days 180 --symbols … --end 2026-11-30T00:00:00Z --gate off|h1|h1,choch4h|h1,align:-40 --set a.b=1 --disable pre_pump --json out.json]`.
+Every table shows the whole period and both halves; set a weight only when the effect has the same sign in both.
 
 ## Risk manager (`risk/`, config `risk.*`)
 

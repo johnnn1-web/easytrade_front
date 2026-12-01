@@ -20,6 +20,8 @@ export interface TradeRow {
   closedAt: number | null;
   /** Factor values at signal time (for the factor with/without table). */
   features?: Record<string, unknown>;
+  /** Max favorable excursion in R (for the loss-type breakdown). */
+  mfeR?: number;
 }
 
 export interface StrategySummary {
@@ -162,4 +164,74 @@ export function factorStats(allRows: TradeRow[], prefixes: string[], minSignals 
     const no = summarize(rows.filter((r) => r.features![factor] === false));
     return { factor, with: yes, without: no, edgeR: yes.closed >= minSignals && no.closed >= minSignals ? yes.avgR - no.avgR : null };
   });
+}
+
+// ───────────── Loss types: HOW a trade lost ─────────────
+
+export type LossType = "instant" | "gave_back" | "slow";
+
+export interface LossTypeThresholds {
+  /** Loss whose MFE stayed below this = "instant": price never went our way (false break / reversal). */
+  instantMfeR: number;
+  /** Loss whose MFE reached this = "gave_back": it was right, then reversed to the stop. */
+  gaveBackMfeR: number;
+}
+
+export interface LossBucket {
+  n: number;
+  sumR: number;
+  /** Median minutes from fill to close. */
+  medianMinutes: number | null;
+}
+
+export interface LossTypeSummary {
+  closed: number;
+  wins: number;
+  winR: number;
+  instant: LossBucket;
+  gave_back: LossBucket;
+  slow: LossBucket;
+}
+
+/** null for wins / not-closed trades. */
+export function lossType(r: Pick<TradeRow, "netR" | "mfeR">, th: LossTypeThresholds): LossType | null {
+  if (r.netR === null || r.netR > 0) return null;
+  const mfe = r.mfeR ?? 0;
+  if (mfe < th.instantMfeR) return "instant";
+  if (mfe >= th.gaveBackMfeR) return "gave_back";
+  return "slow";
+}
+
+function bucket(rows: TradeRow[]): LossBucket {
+  const mins = rows
+    .filter((r) => r.filledAt !== null && r.closedAt !== null)
+    .map((r) => (r.closedAt! - r.filledAt!) / 60_000)
+    .sort((a, b) => a - b);
+  return {
+    n: rows.length,
+    sumR: rows.reduce((a, r) => a + (r.netR ?? 0), 0),
+    medianMinutes: mins.length ? mins[Math.floor(mins.length / 2)]! : null,
+  };
+}
+
+export function summarizeLossTypes(rows: TradeRow[], th: LossTypeThresholds): LossTypeSummary {
+  const closed = rows.filter((r) => r.filledAt !== null && FINAL_FILLED.has(r.status) && r.netR !== null);
+  const wins = closed.filter((r) => r.netR! > 0);
+  const of = (t: LossType) => bucket(closed.filter((r) => lossType(r, th) === t));
+  return {
+    closed: closed.length,
+    wins: wins.length,
+    winR: wins.reduce((a, r) => a + r.netR!, 0),
+    instant: of("instant"),
+    gave_back: of("gave_back"),
+    slow: of("slow"),
+  };
+}
+
+/** ENTRY trades only; "all" + one row per PRIMARY strategy. */
+export function lossTypeBreakdown(allRows: TradeRow[], th: LossTypeThresholds): Record<string, LossTypeSummary> {
+  const rows = allRows.filter((r) => r.kind === "entry");
+  const out: Record<string, LossTypeSummary> = { all: summarizeLossTypes(rows, th) };
+  for (const [k, list] of Object.entries(groupBy(rows, (r) => [r.primaryStrategy]))) out[k] = summarizeLossTypes(list, th);
+  return out;
 }
