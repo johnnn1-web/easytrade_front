@@ -51,7 +51,9 @@ const pctOf = (from: number, to: number) => ((to - from) / from) * 100;
 
 export function analyzeEntry(det: DexDetection, candles: Candle[], price: number, intervalMin: number): AnalysisResult {
   const a = DEX_CONFIG.analysis;
-  if (candles.length < a.minCandles) return { ok: false, reason: "grafik yetarli emas" };
+  // A fresh PumpSwap pool only has candles since its migration.
+  const minCandles = det.strategy === "migration" ? DEX_CONFIG.migration.minCandles : a.minCandles;
+  if (candles.length < minCandles) return { ok: false, reason: "grafik yetarli emas" };
 
   const last = candles[candles.length - 1]!;
   const a14 = atr(candles, a.atrPeriod);
@@ -61,8 +63,9 @@ export function analyzeEntry(det: DexDetection, candles: Candle[], price: number
   // Previous top: exclude the last 2 candles so a fresh breakout candle is not its own target.
   const recentHigh = Math.max(...candles.slice(0, -2).map((k) => k.h));
 
-  // A first pullback often retraces below the pump's VWAP; its own checks (higher low, drying volume) replace this rule.
-  if (det.strategy !== "first_pullback" && price < vw) return { ok: false, reason: "narx VWAP ostida (sotuvchilar ustun)" };
+  // Pullback / flush entries often sit below the pump's VWAP; their own checks (higher low, fading volume) replace this rule.
+  const dipEntry = det.strategy === "first_pullback" || det.strategy === "migration";
+  if (!dipEntry && price < vw) return { ok: false, reason: "narx VWAP ostida (sotuvchilar ustun)" };
 
   const range = last.h - last.l;
   const upperWick = last.h - Math.max(last.o, last.c);

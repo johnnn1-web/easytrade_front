@@ -80,6 +80,39 @@ export const DEX_CONFIG = {
   },
 
   /**
+   * D. Migration flush ("half sniper") — pump.fun graduates on PumpSwap. Bots dump right after the
+   * migration; we skip that and enter on the first higher low after the flush. Discovery polls the
+   * pump.fun graduated list every cycle (free; no gRPC/VPS). Paper only.
+   * Observed Dec 1: ~17 graduations/hour, ~90% dead (liquidity < $2k) within minutes.
+   */
+  migration: {
+    /** Graduated coins fetched per cycle (newest created first). */
+    fetchLimit: 50,
+    /** Migration age window: enough 1m candles for a flush + higher low, still early. */
+    minAgeMin: 10,
+    maxAgeMin: 90,
+    minLiquidityUsd: 8_000,
+    minMarketCap: 25_000,
+    maxMarketCap: 3_000_000,
+    minTxns5m: 20,
+    minChange5mPct: -15,
+    maxChange5mPct: 8,
+    minBuySellRatio5m: 1.1,
+    maxOhlcvPerCycle: 2,
+    /** Candle checks (1m, since migration). */
+    minCandles: 10,
+    /** Flush = drop from the post-migration peak to the low after it, % of the peak. */
+    minFlushPct: 25,
+    maxFlushPct: 65,
+    /** Average flush volume ≤ this share of the peak-phase volume (sellers drying up). */
+    maxFlushVolRatio: 0.8,
+    /** Last close at least this far below the peak (% of the peak) — room to TP1. */
+    minRoomToPeakPct: 12,
+    timeStopH: 3,
+    maxTop10Pct: 30,
+  },
+
+  /**
    * Organic-flow filter (all strategies, before RugCheck). Proxies for wash trading / bot dust,
    * since DexScreener does not expose unique makers. Loose on purpose; check rejections before tightening.
    */
@@ -122,9 +155,10 @@ export const DEX_CONFIG = {
       new_launch: { minPct: 8, maxPct: 35 },
       trend_momentum: { minPct: 4, maxPct: 15 },
       first_pullback: { minPct: 8, maxPct: 30 },
+      migration: { minPct: 10, maxPct: 35 },
     },
     /** Minutes a zone order waits for the pullback. */
-    zoneValidMin: { new_launch: 45, trend_momentum: 120, first_pullback: 45 },
+    zoneValidMin: { new_launch: 45, trend_momentum: 120, first_pullback: 45, migration: 20 },
     /** GeckoTerminal requests per cycle for all strategies (bursts get 429). */
     gtBudgetPerCycle: 5,
   },
@@ -151,7 +185,7 @@ export const DEX_CONFIG = {
      * "Take initials, ride the runner": after TP1 the rest trails the peak by this % (never below entry).
      * Above TP2 the trail tightens to half. Memecoin upside is fat-tailed, so there is no fixed TP2 exit.
      */
-    trailPct: { new_launch: 25, first_pullback: 25, trend_momentum: 15 },
+    trailPct: { new_launch: 25, first_pullback: 25, trend_momentum: 15, migration: 25 },
   },
 
   limits: {

@@ -21,8 +21,10 @@ import { advanceTrade, riskPct, type LiveTrade } from "./lifecycle";
 import { getBestPairs, getPairsByAddress } from "./providers/dexscreener";
 import { getOhlcvCached, peekOhlcvCache } from "./providers/geckoterminal";
 import { getSafety } from "./providers/rugcheck";
+import { getRecentGraduates } from "./providers/pumpfun";
 import { evaluateFirstPullback, pullbackPrefilter } from "./strategies/first-pullback";
 import { flowCheck } from "./strategies/flow";
+import { evaluateMigrationFlush, migrationPrefilter } from "./strategies/migration";
 import { evaluateNewLaunch } from "./strategies/new-launch";
 import { evaluateTrendMomentum, trendPrefilter } from "./strategies/trend-momentum";
 import { formatDexSignal, formatDexUpdate } from "./telegram-format";
@@ -44,7 +46,7 @@ export interface DexPreview {
 export interface DexRunResult {
   dryRun: boolean;
   tookMs: number;
-  sources: Discovery["sources"];
+  sources: Discovery["sources"] & { pf_graduates?: number | string };
   candidates: number;
   pairs: number;
   ohlcvFetched: number;
@@ -192,22 +194,31 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   }
   result.active = activeMints.length;
 
-  // 2. Discovery minus active / cooled-down mints
-  const discovery = await discoverMints();
-  result.sources = discovery.sources;
+  // 2. Discovery (DexScreener/GeckoTerminal lists + pump.fun graduates) minus active / cooled-down mints
+  const [discovery, graduates] = await Promise.all([
+    discoverMints(),
+    getRecentGraduates().catch((e: unknown) => (e instanceof Error ? e.message : String(e))),
+  ]);
+  result.sources = { ...discovery.sources, pf_graduates: typeof graduates === "string" ? graduates : graduates.length };
+  const grads = typeof graduates === "string" ? [] : graduates;
   const blocked = new Set(activeMints);
   if (!dryRun) {
     const since = new Date(t0 - cfg.limits.cooldownH * 3_600_000);
-    const recent = await DexSignal.distinct("mint", { mint: { $in: discovery.mints }, createdAt: { $gte: since } });
+    const all = [...discovery.mints, ...grads.map((g) => g.mint)];
+    const recent = await DexSignal.distinct("mint", { mint: { $in: all }, createdAt: { $gte: since } });
     for (const m of recent) blocked.add(m);
   }
   const mints = discovery.mints.filter((m) => !blocked.has(m));
-  result.candidates = mints.length;
-  if (!mints.length) return { ...result, tookMs: Date.now() - t0 };
+  const gradPools = grads.filter((g) => !blocked.has(g.mint)).map((g) => g.pool);
+  result.candidates = mints.length + gradPools.length;
+  if (!result.candidates) return { ...result, tookMs: Date.now() - t0 };
 
   // 3. Detection
-  const pairs = await getBestPairs(mints);
-  result.pairs = pairs.size;
+  const [pairs, gradPairs] = await Promise.all([
+    mints.length ? getBestPairs(mints) : Promise.resolve(new Map<string, DexPair>()),
+    gradPools.length ? getPairsByAddress(gradPools) : Promise.resolve(new Map<string, DexPair>()),
+  ]);
+  result.pairs = pairs.size + gradPairs.size;
   /** `chart` = candles a strategy already fetched, reused by the chart analysis when the interval matches. */
   const found: { pair: DexPair; det: DexDetection; chart?: { candles: Candle[]; intervalMin: 1 | 5 } }[] = [];
   const trendQueue: DexPair[] = [];
@@ -215,7 +226,36 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   const chartInterval = (p: DexPair): 1 | 5 =>
     p.pairCreatedAt !== null && t0 - p.pairCreatedAt < cfg.analysis.oneMinuteMaxAgeH * 3_600_000 ? 1 : 5;
 
+  // 3a. Migration flush first: time-sensitive, and it takes the first share of the candle budget.
+  // Graduates it evaluates are not re-evaluated by the other strategies this cycle.
+  const migrationOwned = new Set<string>();
+  const migrationQueue: DexPair[] = [];
+  for (const pair of gradPairs.values()) {
+    const flow = flowCheck(pair, t0);
+    if (!flow.ok) {
+      reject(result, "migration", `flow: ${flow.reason}`);
+      continue;
+    }
+    const pre = migrationPrefilter(pair, t0);
+    if (pre.ok) migrationQueue.push(pair);
+    else reject(result, "migration", pre.reason);
+  }
+  migrationQueue.sort((a, b) => b.liquidityUsd - a.liquidityUsd);
+  if (migrationQueue.length > cfg.migration.maxOhlcvPerCycle) reject(result, "migration", "OHLCV limiti (navbat)");
+  for (const pair of migrationQueue.slice(0, cfg.migration.maxOhlcvPerCycle)) {
+    migrationOwned.add(pair.mint);
+    const candles = await candlesFor(pair.pairAddress, 1, t0);
+    if (typeof candles === "string") {
+      reject(result, "migration", candles === "limit" ? "OHLCV limiti (429)" : "OHLCV xato");
+      continue;
+    }
+    const r = evaluateMigrationFlush(pair, candles, t0);
+    if (r.ok) found.push({ pair, det: r.detection, chart: { candles, intervalMin: 1 } });
+    else reject(result, "migration", r.reason);
+  }
+
   for (const pair of pairs.values()) {
+    if (migrationOwned.has(pair.mint)) continue;
     const flow = flowCheck(pair, t0);
     if (!flow.ok) {
       reject(result, "flow", flow.reason);

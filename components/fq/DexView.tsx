@@ -16,6 +16,7 @@ const STRATEGY_LABEL: Record<DexStrategyId, string> = {
   new_launch: "New Launch",
   trend_momentum: "Trend Momentum",
   first_pullback: "First Pullback",
+  migration: "Migration Flush",
 };
 
 const STATUS: Record<DexStatus, { label: string; tone: "long" | "short" | "warn" | "muted" }> = {

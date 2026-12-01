@@ -4,6 +4,8 @@ import { normalizePair } from "../dex/providers/dexscreener";
 import { evaluateSafety, type RugReport } from "../dex/safety";
 import { evaluateFirstPullback, pullbackPrefilter } from "../dex/strategies/first-pullback";
 import { flowCheck } from "../dex/strategies/flow";
+import { evaluateMigrationFlush, migrationPrefilter } from "../dex/strategies/migration";
+import { parseGraduates } from "../dex/providers/pumpfun";
 import { evaluateNewLaunch } from "../dex/strategies/new-launch";
 import { evaluateTrendMomentum, trendPrefilter } from "../dex/strategies/trend-momentum";
 import { analyzeEntry, atr, lastSwingLow, vwap } from "../dex/analysis";
@@ -456,5 +458,78 @@ describe("lifecycle", () => {
 
   it("ignores closed trades", () => {
     expect(advanceTrade(trade({ status: "sl" }), 3, 1, t0).events).toEqual([]);
+  });
+});
+
+describe("pump.fun graduates", () => {
+  it("keeps completed coins with a PumpSwap pool only", () => {
+    const g = parseGraduates([
+      { mint: "A", symbol: "AAA", complete: true, pump_swap_pool: "PoolA", created_timestamp: 1, creator: "dev" },
+      { mint: "B", symbol: "BBB", complete: false, pump_swap_pool: "PoolB" },
+      { mint: "C", symbol: "CCC", complete: true, pump_swap_pool: null },
+    ]);
+    expect(g).toEqual([{ mint: "A", symbol: "AAA", pool: "PoolA", createdAt: 1, creator: "dev" }]);
+    expect(parseGraduates({ error: "x" })).toEqual([]);
+  });
+});
+
+/**
+ * 1m candles since migration: run-up to a 2.0 peak on heavy volume (candles 0–3),
+ * flush to `low` on light volume (4–10), then a green higher-low candle closing at `lastClose`.
+ */
+function migrationChart(opts: { low?: number; flushVol?: number; lastLow?: number; lastClose?: number } = {}): Candle[] {
+  const { low = 1.2, flushVol = 2_000, lastLow = 1.25, lastClose = 1.35 } = opts;
+  const out: Candle[] = [];
+  [1.4, 1.6, 1.8, 2.0].forEach((h, i) => out.push({ t: i * 60, o: h - 0.2, h, l: h - 0.2, c: h - 0.02, v: 5_000 }));
+  for (let i = 0; i < 7; i++) {
+    const hi = 1.98 - i * ((1.98 - low) / 7);
+    const lo = 1.98 - (i + 1) * ((1.98 - low) / 7);
+    out.push({ t: (4 + i) * 60, o: hi, h: hi, l: lo, c: lo, v: flushVol });
+  }
+  out.push({ t: 11 * 60, o: lastLow + 0.01, h: lastClose + 0.01, l: lastLow, c: lastClose, v: 3_000 });
+  return out;
+}
+
+describe("migration flush", () => {
+  const migrated = pair({
+    dexId: "pumpswap",
+    pairCreatedAt: NOW - 20 * MIN,
+    liquidityUsd: 20_000,
+    marketCap: 100_000,
+    fdv: 100_000,
+    priceChange: { m5: 3, h1: -30, h6: -30, h24: -30 },
+    txns: { ...pair().txns, m5: { buys: 30, sells: 20 } },
+  });
+
+  it("prefilter: PumpSwap only, waits out the first minutes, skips dead and still-dumping pools", () => {
+    expect(migrationPrefilter(migrated, NOW)).toEqual({ ok: true });
+    expect(migrationPrefilter({ ...migrated, dexId: "raydium" }, NOW).ok).toBe(false);
+    expect(migrationPrefilter({ ...migrated, pairCreatedAt: NOW - 4 * MIN }, NOW)).toEqual({ ok: false, reason: "migratsiyaga juda yaqin (kutamiz)" });
+    expect(migrationPrefilter({ ...migrated, liquidityUsd: 1_400 }, NOW)).toEqual({ ok: false, reason: "o'lik (likvidlik past)" });
+    expect(migrationPrefilter({ ...migrated, priceChange: { ...migrated.priceChange, m5: -30 } }, NOW)).toEqual({ ok: false, reason: "hali dump davom etyapti" });
+  });
+
+  it("detects peak → flush on fading volume → green higher low", () => {
+    const r = evaluateMigrationFlush(migrated, migrationChart(), NOW);
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.detection.strategy).toBe("migration");
+    expect(r.detection.reasons[1]).toContain("−40%");
+  });
+
+  it("rejects a shallow or a crash flush, heavy selling and a missing higher low", () => {
+    expect(evaluateMigrationFlush(migrated, migrationChart({ low: 1.7, lastLow: 1.72, lastClose: 1.74 }), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining("sayoz") });
+    expect(evaluateMigrationFlush(migrated, migrationChart({ low: 0.5, lastLow: 0.55, lastClose: 0.6 }), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining("juda chuqur") });
+    expect(evaluateMigrationFlush(migrated, migrationChart({ flushVol: 6_000 }), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining("sotuv kuchli") });
+    expect(evaluateMigrationFlush(migrated, migrationChart({ lastLow: 1.1 }), NOW)).toMatchObject({ ok: false, reason: "higher low hali yo'q" });
+  });
+
+  it("chart analysis works on a young pool (few candles, below VWAP) with TP1 at the peak", () => {
+    const candles = migrationChart();
+    const r = evaluateMigrationFlush(migrated, candles, NOW);
+    if (!r.ok) throw new Error(r.reason);
+    const a = analyzeEntry(r.detection, candles, 1.35, 1);
+    if (!a.ok) throw new Error(a.reason);
+    expect(a.plan.tp1).toBeCloseTo(2);
+    expect(a.plan.stopLoss).toBeLessThan(1.2);
   });
 });
