@@ -61,7 +61,8 @@ export function analyzeEntry(det: DexDetection, candles: Candle[], price: number
   // Previous top: exclude the last 2 candles so a fresh breakout candle is not its own target.
   const recentHigh = Math.max(...candles.slice(0, -2).map((k) => k.h));
 
-  if (price < vw) return { ok: false, reason: "narx VWAP ostida (sotuvchilar ustun)" };
+  // A first pullback often retraces below the pump's VWAP; its own checks (higher low, drying volume) replace this rule.
+  if (det.strategy !== "first_pullback" && price < vw) return { ok: false, reason: "narx VWAP ostida (sotuvchilar ustun)" };
 
   const range = last.h - last.l;
   const upperWick = last.h - Math.max(last.o, last.c);

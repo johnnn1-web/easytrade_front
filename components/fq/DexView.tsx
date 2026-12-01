@@ -15,14 +15,16 @@ import { EmptyState, Metric, Panel, SegmentToggle, Tag } from "./primitives";
 const STRATEGY_LABEL: Record<DexStrategyId, string> = {
   new_launch: "New Launch",
   trend_momentum: "Trend Momentum",
+  first_pullback: "First Pullback",
 };
 
 const STATUS: Record<DexStatus, { label: string; tone: "long" | "short" | "warn" | "muted" }> = {
   pending: { label: "Zona kutilmoqda", tone: "muted" },
   expired: { label: "Bekor (zona kelmadi)", tone: "muted" },
   open: { label: "Ochiq", tone: "warn" },
-  tp1: { label: "TP1 ✓ · BE", tone: "long" },
+  tp1: { label: "TP1 ✓ · trailing", tone: "long" },
   tp2: { label: "TP2", tone: "long" },
+  trail: { label: "Trailing ✓", tone: "long" },
   sl: { label: "Stop", tone: "short" },
   be: { label: "BE", tone: "muted" },
   timeout: { label: "Vaqt tugadi", tone: "muted" },

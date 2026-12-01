@@ -1,7 +1,7 @@
 import { apiFetch } from "./client";
 
-export type DexStrategyId = "new_launch" | "trend_momentum";
-export type DexStatus = "pending" | "open" | "tp1" | "tp2" | "sl" | "be" | "timeout" | "rug" | "expired";
+export type DexStrategyId = "new_launch" | "trend_momentum" | "first_pullback";
+export type DexStatus = "pending" | "open" | "tp1" | "tp2" | "trail" | "sl" | "be" | "timeout" | "rug" | "expired";
 
 export interface DexStrategyStats {
   signals: number;
@@ -34,6 +34,8 @@ export interface DexSafetyRecord {
   freezeAuthority: boolean;
   lpLockedPct: number | null;
   top10Pct: number | null;
+  maxHolderPct?: number | null;
+  insiderPct?: number | null;
   warnings: string[];
 }
 

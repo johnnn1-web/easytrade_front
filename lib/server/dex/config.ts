@@ -21,7 +21,8 @@ export const DEX_CONFIG = {
     minBuySellRatio5m: 1.5,
     minTxns5m: 40,
     /** h1 must be up, but not a vertical move we would be chasing. */
-    maxChange1hPct: 300,
+    /** Research: don't buy the first vertical pump — bigger movers go to first_pullback instead. */
+    maxChange1hPct: 150,
     timeStopH: 6,
     maxTop10Pct: 30,
   },
@@ -44,6 +45,52 @@ export const DEX_CONFIG = {
     minVolMultiple: 3,
     timeStopH: 24,
     maxTop10Pct: 40,
+  },
+
+  /**
+   * C. First pullback ("reload") — the most recommended memecoin entry: after a real impulse,
+   * buy the first 38–70% retrace on drying volume once a higher low prints. Covers PumpSwap graduates.
+   */
+  firstPullback: {
+    minAgeMin: 30,
+    maxAgeH: 12,
+    minLiquidityUsd: 20_000,
+    minFdv: 50_000,
+    maxFdv: 10_000_000,
+    /** DexScreener pre-filter: h1 or h6 change ≥ this (a real impulse happened). */
+    minImpulseChangePct: 80,
+    /** m5 change window: not dumping hard, not chasing a green candle. */
+    minChange5mPct: -15,
+    maxChange5mPct: 5,
+    maxOhlcvPerCycle: 2,
+    /** Candle checks. */
+    minImpulsePct: 60,
+    minRetrace: 0.38,
+    maxRetrace: 0.7,
+    /** Average pullback volume ≤ this share of the impulse's average volume. */
+    maxPullbackVolRatio: 0.6,
+    /** Price must still sit at least this deep (share of the impulse) below the peak — room to TP1. */
+    minRoomToPeak: 0.2,
+    minPullbackCandles: 3,
+    minBuySellRatio5m: 1.2,
+    /** Score bonus for pump.fun graduates (dexId "pumpswap"). */
+    migratedBonus: 1.2,
+    timeStopH: 8,
+    maxTop10Pct: 30,
+  },
+
+  /**
+   * Organic-flow filter (all strategies, before RugCheck). Proxies for wash trading / bot dust,
+   * since DexScreener does not expose unique makers. Loose on purpose; check rejections before tightening.
+   */
+  flow: {
+    /** 24h volume / liquidity above this (pairs ≥ 24h old) looks like circular volume. */
+    maxVolLiq24h: 60,
+    /** Average trade size over 1h: below = bot dust, above with few trades = a few whales. */
+    minAvgTradeUsd: 15,
+    whaleAvgTradeUsd: 3_000,
+    whaleMaxTxns1h: 150,
+    minTxns1h: 60,
   },
 
   /** Chart analysis → entry zone, structural stop and targets (analysis.ts). */
@@ -74,16 +121,24 @@ export const DEX_CONFIG = {
     risk: {
       new_launch: { minPct: 8, maxPct: 35 },
       trend_momentum: { minPct: 4, maxPct: 15 },
+      first_pullback: { minPct: 8, maxPct: 30 },
     },
     /** Minutes a zone order waits for the pullback. */
-    zoneValidMin: { new_launch: 45, trend_momentum: 120 },
+    zoneValidMin: { new_launch: 45, trend_momentum: 120, first_pullback: 45 },
     /** GeckoTerminal requests per cycle for all strategies (bursts get 429). */
-    gtBudgetPerCycle: 4,
+    gtBudgetPerCycle: 5,
   },
 
   safety: {
     /** LP locked/burned % of the largest market. */
     minLpLockedPct: 90,
+    /** Largest single non-pool holder: fail above, warn above. */
+    maxSingleHolderPct: 10,
+    warnSingleHolderPct: 5,
+    /** Supply held now by RugCheck insider networks (bundled / same-funder wallets). */
+    maxInsiderPct: 20,
+    warnInsiderPct: 10,
+    warnCreatorPct: 5,
     cacheMinutes: 30,
   },
 
@@ -92,6 +147,11 @@ export const DEX_CONFIG = {
     rugLiquidityRatio: 0.5,
     /** Share of the position closed at TP1; stop then moves to entry. */
     tp1ClosePart: 0.5,
+    /**
+     * "Take initials, ride the runner": after TP1 the rest trails the peak by this % (never below entry).
+     * Above TP2 the trail tightens to half. Memecoin upside is fat-tailed, so there is no fixed TP2 exit.
+     */
+    trailPct: { new_launch: 25, first_pullback: 25, trend_momentum: 15 },
   },
 
   limits: {

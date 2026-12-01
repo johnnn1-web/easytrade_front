@@ -48,7 +48,7 @@ export function normalizePair(p: RawPair): DexPair {
     fdv: n(p.fdv),
     marketCap: n(p.marketCap),
     pairCreatedAt: p.pairCreatedAt ?? null,
-    txns: { m5: t("m5"), h1: t("h1") },
+    txns: { m5: t("m5"), h1: t("h1"), h6: t("h6"), h24: t("h24") },
     volume: w(p.volume),
     priceChange: w(p.priceChange),
     boosts: n(p.boosts?.active),

@@ -2,6 +2,8 @@ import { DEX_CONFIG } from "../dex/config";
 import { advanceTrade, type LiveTrade } from "../dex/lifecycle";
 import { normalizePair } from "../dex/providers/dexscreener";
 import { evaluateSafety, type RugReport } from "../dex/safety";
+import { evaluateFirstPullback, pullbackPrefilter } from "../dex/strategies/first-pullback";
+import { flowCheck } from "../dex/strategies/flow";
 import { evaluateNewLaunch } from "../dex/strategies/new-launch";
 import { evaluateTrendMomentum, trendPrefilter } from "../dex/strategies/trend-momentum";
 import { analyzeEntry, atr, lastSwingLow, vwap } from "../dex/analysis";
@@ -23,7 +25,7 @@ function pair(over: Partial<DexPair> = {}): DexPair {
     fdv: 800_000,
     marketCap: 800_000,
     pairCreatedAt: NOW - 120 * MIN,
-    txns: { m5: { buys: 60, sells: 30 }, h1: { buys: 500, sells: 400 } },
+    txns: { m5: { buys: 60, sells: 30 }, h1: { buys: 500, sells: 400 }, h6: { buys: 2_000, sells: 1_600 }, h24: { buys: 3_000, sells: 2_500 } },
     volume: { m5: 30_000, h1: 200_000, h6: 600_000, h24: 900_000 },
     priceChange: { m5: 5, h1: 40, h6: 80, h24: 120 },
     boosts: 0,
@@ -224,13 +226,129 @@ describe("safety", () => {
     );
     expect(s.ok).toBe(false);
     expect(s.level).toBe("red");
-    expect(s.failReasons).toEqual(["mint authority bor", "LP lock 20%", "top10 45%", "Single holder ownership"]);
+    expect(s.failReasons).toEqual(["mint authority bor", "LP lock 20%", "top10 45%", "bitta holder 45%"]);
   });
 
   it("is yellow when ok but with warnings", () => {
     const s = evaluateSafety({ ...clean, risks: [{ name: "Mutable metadata", level: "warn" }] }, 30);
     expect(s.ok).toBe(true);
     expect(s.level).toBe("yellow");
+  });
+
+  it("judges insider networks by the supply they still hold, not by their count", () => {
+    const supply = 1_000_000;
+    const few = evaluateSafety({ ...clean, token: { supply }, insiderNetworks: [{ size: 48, currentHolding: 30_000 }] }, 30);
+    expect(few.ok).toBe(true);
+    expect(few.insiderPct).toBeCloseTo(3);
+    const warn = evaluateSafety({ ...clean, token: { supply }, insiderNetworks: [{ size: 5, currentHolding: 150_000 }] }, 30);
+    expect(warn.ok).toBe(true);
+    expect(warn.level).toBe("yellow");
+    expect(warn.warnings).toContain("insiderlar 15%");
+    const bundled = evaluateSafety({ ...clean, token: { supply }, insiderNetworks: [{ size: 3, currentHolding: 150_000 }, { size: 9, currentHolding: 100_000 }] }, 30);
+    expect(bundled.ok).toBe(false);
+    expect(bundled.failReasons).toEqual(["insiderlar 25%"]);
+  });
+
+  it("fails a single large holder and transfer-tax tokens; warns on a large dev bag", () => {
+    const whale = evaluateSafety({ ...clean, topHolders: [...clean.topHolders!, { address: "w", owner: "whale", pct: 12 }] }, 60);
+    expect(whale.failReasons).toEqual(["bitta holder 12%"]);
+    expect(evaluateSafety({ ...clean, transferFee: { pct: 5 } }, 30).failReasons).toEqual(["transfer solig'i 5%"]);
+    const dev = evaluateSafety({ ...clean, token: { supply: 100 }, creatorBalance: 8 }, 30);
+    expect(dev.ok).toBe(true);
+    expect(dev.creatorPct).toBeCloseTo(8);
+    expect(dev.warnings).toContain("dev 8%");
+  });
+
+  it("old cached reports without the new fields still evaluate (unknowns are null)", () => {
+    const s = evaluateSafety(clean, 30);
+    expect(s.insiderPct).toBeNull();
+    expect(s.creatorPct).toBeNull();
+    expect(s.transferFeePct).toBe(0);
+  });
+});
+
+describe("organic flow", () => {
+  it("passes normal flow", () => {
+    expect(flowCheck(pair(), NOW)).toEqual({ ok: true });
+  });
+
+  it("rejects too few trades, bot dust and a few whales", () => {
+    expect(flowCheck(pair({ txns: { ...pair().txns, h1: { buys: 20, sells: 10 } } }), NOW)).toEqual({ ok: false, reason: "1h savdolar kam" });
+    expect(flowCheck(pair({ volume: { ...pair().volume, h1: 9_000 } }), NOW)).toEqual({ ok: false, reason: "o'rtacha savdo juda kichik (bot)" });
+    // 80 trades averaging $5k.
+    const whales = pair({ txns: { ...pair().txns, h1: { buys: 50, sells: 30 } }, volume: { ...pair().volume, h1: 400_000 } });
+    expect(flowCheck(whales, NOW)).toEqual({ ok: false, reason: "bir nechta kit savdosi" });
+  });
+
+  it("flags circular volume only on pairs with 24h of history", () => {
+    const washy = { liquidityUsd: 10_000, volume: { ...pair().volume, h24: 1_000_000 } };
+    expect(flowCheck(pair(washy), NOW)).toEqual({ ok: true });
+    expect(flowCheck(pair({ ...washy, pairCreatedAt: NOW - 30 * 60 * MIN }), NOW)).toEqual({ ok: false, reason: "hajm/likvidlik juda yuqori (wash?)" });
+  });
+});
+
+/**
+ * Pump from 1.0 to 2.0 over 10 candles on heavy volume, then a pullback to `pbLow` on light volume,
+ * then a green higher-low candle closing at `lastClose`.
+ */
+function pumpChart(opts: { pbLow?: number; pbVol?: number; lastClose?: number; lastLow?: number } = {}): Candle[] {
+  const { pbLow = 1.5, pbVol = 2_000, lastClose = 1.6, lastLow = 1.55 } = opts;
+  const out: Candle[] = [];
+  for (let i = 0; i < 10; i++) out.push({ t: i * 60, o: 1, h: 1.02, l: 0.98, c: 1, v: 1_000 });
+  out[5] = { ...out[5]!, l: 1 }; // impulse low stays 0.98 elsewhere
+  for (let i = 0; i < 10; i++) {
+    const p = 1 + (i + 1) * 0.1;
+    out.push({ t: (10 + i) * 60, o: p - 0.1, h: p, l: p - 0.1, c: p, v: 10_000 });
+  }
+  // Pullback: 2.0 → pbLow over 5 candles.
+  for (let i = 0; i < 5; i++) {
+    const hi = 2 - i * ((2 - pbLow) / 5);
+    const lo = 2 - (i + 1) * ((2 - pbLow) / 5);
+    out.push({ t: (20 + i) * 60, o: hi, h: hi - 0.001, l: lo, c: lo, v: pbVol });
+  }
+  out.push({ t: 25 * 60, o: lastLow + 0.01, h: lastClose + 0.01, l: lastLow, c: lastClose, v: 3_000 });
+  return out;
+}
+
+describe("first pullback", () => {
+  const pumped = pair({
+    dexId: "pumpswap",
+    pairCreatedAt: NOW - 3 * 60 * MIN,
+    priceChange: { m5: 2, h1: 30, h6: 150, h24: 150 },
+    txns: { ...pair().txns, m5: { buys: 50, sells: 30 } },
+  });
+
+  it("prefilter wants a past impulse, a calm 5m and buyers back", () => {
+    expect(pullbackPrefilter(pumped, NOW)).toEqual({ ok: true });
+    expect(pullbackPrefilter({ ...pumped, priceChange: { ...pumped.priceChange, h6: 40 } }, NOW)).toEqual({ ok: false, reason: "impuls yo'q" });
+    expect(pullbackPrefilter({ ...pumped, priceChange: { ...pumped.priceChange, m5: 12 } }, NOW)).toEqual({ ok: false, reason: "5m yashil — pullback emas" });
+    expect(pullbackPrefilter({ ...pumped, pairCreatedAt: NOW - 10 * MIN }, NOW)).toEqual({ ok: false, reason: "yoshi diapazondan tashqari" });
+  });
+
+  it("detects impulse → 50% pullback on light volume → green higher low", () => {
+    const r = evaluateFirstPullback(pumped, pumpChart(), NOW);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.detection.strategy).toBe("first_pullback");
+    expect(r.detection.breakoutLevel).toBeCloseTo(2 - 0.5 * (2 - 0.98));
+    expect(r.detection.reasons[0]).toContain("PumpSwap");
+  });
+
+  it("rejects a too-deep pullback, a shallow one, heavy selling and no higher low", () => {
+    expect(evaluateFirstPullback(pumped, pumpChart({ pbLow: 1.15, lastLow: 1.2, lastClose: 1.25 }), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining("juda chuqur") });
+    expect(evaluateFirstPullback(pumped, pumpChart({ pbLow: 1.8, lastLow: 1.82, lastClose: 1.7 }), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining("sayoz") });
+    expect(evaluateFirstPullback(pumped, pumpChart({ pbVol: 9_000 }), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining("sotuv kuchli") });
+    expect(evaluateFirstPullback(pumped, pumpChart({ lastLow: 1.45 }), NOW)).toMatchObject({ ok: false, reason: "higher low hali yo'q" });
+  });
+
+  it("chart analysis accepts it below VWAP with TP1 at the impulse peak", () => {
+    const candles = pumpChart();
+    const r = evaluateFirstPullback(pumped, candles, NOW);
+    if (!r.ok) throw new Error(r.reason);
+    const a = analyzeEntry(r.detection, candles, 1.6, 1);
+    if (!a.ok) throw new Error(a.reason);
+    expect(a.plan.tp1).toBeCloseTo(2);
+    expect(a.plan.stopLoss).toBeLessThan(1.5);
   });
 });
 
@@ -250,6 +368,8 @@ describe("lifecycle", () => {
     realizedPct: 0,
     maxUpPct: 0,
     maxDownPct: 0,
+    trailPeak: null,
+    trailPct: 25,
     ...over,
   });
 
@@ -267,20 +387,42 @@ describe("lifecycle", () => {
     expect(u.resultR).toBeCloseTo(-40 / 25);
   });
 
-  it("takes half at TP1, then BE closes the rest at entry", () => {
+  it("takes half at TP1 and starts trailing the runner from the peak", () => {
     const a = advanceTrade(trade(), 1.5, 100_000, t0);
     expect(a.status).toBe("tp1");
+    expect(a.events).toEqual(["tp1"]);
     expect(a.realizedPct).toBeCloseTo(20);
-    const b = advanceTrade(trade({ status: "tp1", realizedPct: a.realizedPct }), 0.95, 100_000, t0);
-    expect(b.status).toBe("be");
-    expect(b.resultPct).toBeCloseTo(20 - 2.5);
+    expect(a.trailPeak).toBe(1.5);
   });
 
-  it("TP1 and TP2 in one tick", () => {
-    const u = advanceTrade(trade(), 2.5, 100_000, t0);
-    expect(u.events).toEqual(["tp1", "tp2"]);
-    expect(u.resultPct).toBeCloseTo(20 + 50);
-    expect(u.resultR).toBeCloseTo(70 / 25);
+  it("BE closes the runner at entry when the trailing stop is still at entry", () => {
+    // Peak 1.3 (below TP1 default) → 1.3 × 0.75 < entry → stop = entry.
+    const u = advanceTrade(trade({ status: "tp1", realizedPct: 20, trailPeak: 1.3, tp1: 1.2 }), 0.98, 100_000, t0);
+    expect(u.status).toBe("be");
+    expect(u.resultPct).toBeCloseTo(20 - 1);
+  });
+
+  it("runner rides a big move and exits on the trailing stop (peak −25%, half above TP2)", () => {
+    const base = trade({ status: "tp1", realizedPct: 20, trailPeak: 1.5 });
+    const up = advanceTrade(base, 1.8, 100_000, t0);
+    expect(up.status).toBe("tp1");
+    expect(up.trailPeak).toBe(1.8);
+    // Below TP2: stop = 1.8 × 0.75 = 1.35.
+    expect(advanceTrade({ ...base, trailPeak: 1.8 }, 1.4, 100_000, t0).status).toBe("tp1");
+    const out = advanceTrade({ ...base, trailPeak: 1.8 }, 1.34, 100_000, t0);
+    expect(out.status).toBe("trail");
+    expect(out.resultPct).toBeCloseTo(20 + 17);
+    expect(out.resultR).toBeCloseTo(37 / 25);
+    // Above TP2 (2): stop = 3 × 0.875 = 2.625.
+    expect(advanceTrade({ ...base, trailPeak: 3 }, 2.7, 100_000, t0).status).toBe("tp1");
+    expect(advanceTrade({ ...base, trailPeak: 3 }, 2.6, 100_000, t0).status).toBe("trail");
+  });
+
+  it("legacy TP1 trades without a peak trail from TP1", () => {
+    const u = advanceTrade(trade({ status: "tp1", realizedPct: 20, trailPeak: null }), 1.06, 100_000, t0);
+    expect(u.status).toBe("tp1");
+    expect(u.trailPeak).toBe(1.4);
+    expect(advanceTrade(trade({ status: "tp1", realizedPct: 20, trailPeak: null }), 1.04, 100_000, t0).status).toBe("trail");
   });
 
   it("closes as RUG when liquidity halves", () => {

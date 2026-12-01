@@ -39,6 +39,11 @@ async function fetchReport(mint: string): Promise<RugReport | null> {
       topHolders: (full.topHolders ?? []).slice(0, 20).map((h) => ({ address: h.address, owner: h.owner, pct: h.pct })),
       knownAccounts: Object.fromEntries(Object.entries(full.knownAccounts ?? {}).map(([k, v]) => [k, { type: v.type }])),
       markets: (full.markets ?? []).map((m) => ({ pubkey: m.pubkey, lp: { lpLockedPct: m.lp?.lpLockedPct, quoteUSD: m.lp?.quoteUSD, baseUSD: m.lp?.baseUSD } })),
+      token: { supply: full.token?.supply },
+      insiderNetworks: (full.insiderNetworks ?? []).map((x) => ({ size: x.size, currentHolding: x.currentHolding })),
+      graphInsidersDetected: full.graphInsidersDetected,
+      creatorBalance: full.creatorBalance,
+      transferFee: { pct: full.transferFee?.pct },
     };
     memory.set(mint, { report, at: now });
     if (dbUp) await DexTokenCache.updateOne({ mint }, { $set: { report, checkedAt: new Date(now) } }, { upsert: true }).catch(() => undefined);

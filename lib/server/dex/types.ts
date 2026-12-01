@@ -1,11 +1,11 @@
-export type DexStrategyId = "new_launch" | "trend_momentum";
+export type DexStrategyId = "new_launch" | "trend_momentum" | "first_pullback";
 
-export const DEX_STRATEGIES: DexStrategyId[] = ["new_launch", "trend_momentum"];
+export const DEX_STRATEGIES: DexStrategyId[] = ["new_launch", "trend_momentum", "first_pullback"];
 
 /** pending = waiting for price to reach the entry zone. */
 export const DEX_ACTIVE_STATUSES = ["pending", "open", "tp1"] as const;
-/** expired = the zone was never reached (no trade, not counted in results). */
-export const DEX_CLOSED_STATUSES = ["tp2", "sl", "be", "timeout", "rug", "expired"] as const;
+/** expired = the zone was never reached (no trade, not counted). trail = the runner hit its trailing stop. tp2 = legacy. */
+export const DEX_CLOSED_STATUSES = ["tp2", "trail", "sl", "be", "timeout", "rug", "expired"] as const;
 export type DexStatus = (typeof DEX_ACTIVE_STATUSES)[number] | (typeof DEX_CLOSED_STATUSES)[number];
 
 interface Window4 {
@@ -29,7 +29,7 @@ export interface DexPair {
   marketCap: number;
   /** ms epoch, null when DexScreener does not know it. */
   pairCreatedAt: number | null;
-  txns: { m5: { buys: number; sells: number }; h1: { buys: number; sells: number } };
+  txns: Record<keyof Window4, { buys: number; sells: number }>;
   volume: Window4;
   priceChange: Window4;
   boosts: number;
@@ -102,6 +102,12 @@ export interface DexSafety {
   freezeAuthority: boolean;
   lpLockedPct: number | null;
   top10Pct: number | null;
+  /** Largest single non-pool holder %. */
+  maxHolderPct: number | null;
+  /** Supply % held now by RugCheck insider networks (bundled / same-funder wallets). */
+  insiderPct: number | null;
+  creatorPct: number | null;
+  transferFeePct: number;
   rugged: boolean;
   holders: number | null;
   launchpad: string | null;

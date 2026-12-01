@@ -21,10 +21,12 @@ import { advanceTrade, riskPct, type LiveTrade } from "./lifecycle";
 import { getBestPairs, getPairsByAddress } from "./providers/dexscreener";
 import { getOhlcvCached, peekOhlcvCache } from "./providers/geckoterminal";
 import { getSafety } from "./providers/rugcheck";
+import { evaluateFirstPullback, pullbackPrefilter } from "./strategies/first-pullback";
+import { flowCheck } from "./strategies/flow";
 import { evaluateNewLaunch } from "./strategies/new-launch";
 import { evaluateTrendMomentum, trendPrefilter } from "./strategies/trend-momentum";
 import { formatDexSignal, formatDexUpdate } from "./telegram-format";
-import { DEX_ACTIVE_STATUSES, type Candle, type DexDetection, type DexPair, type DexSafety, type EntryPlan } from "./types";
+import { DEX_ACTIVE_STATUSES, type Candle, type DexDetection, type DexPair, type DexSafety, type DexStrategyId, type EntryPlan } from "./types";
 import { discoverMints, type Discovery } from "./universe";
 
 export interface DexPreview {
@@ -89,6 +91,8 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
       realizedPct: sig.realizedPct ?? 0,
       maxUpPct: sig.maxUpPct ?? 0,
       maxDownPct: sig.maxDownPct ?? 0,
+      trailPeak: sig.trailPeak ?? null,
+      trailPct: DEX_CONFIG.lifecycle.trailPct[sig.strategy as DexStrategyId] ?? 25,
     };
     // Without a fresh quote only time-based events can fire (liquidity unknown).
     const u = advanceTrade(trade, price, pair ? pair.liquidityUsd : null, now);
@@ -103,6 +107,7 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
     sig.realizedPct = u.realizedPct;
     sig.maxUpPct = u.maxUpPct;
     sig.maxDownPct = u.maxDownPct;
+    sig.trailPeak = u.trailPeak;
     if (pair) {
       sig.lastPrice = pair.priceUsd;
       sig.lastLiquidityUsd = pair.liquidityUsd;
@@ -203,15 +208,31 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   // 3. Detection
   const pairs = await getBestPairs(mints);
   result.pairs = pairs.size;
-  const found: { pair: DexPair; det: DexDetection; candles5m?: Candle[] }[] = [];
+  /** `chart` = candles a strategy already fetched, reused by the chart analysis when the interval matches. */
+  const found: { pair: DexPair; det: DexDetection; chart?: { candles: Candle[]; intervalMin: 1 | 5 } }[] = [];
   const trendQueue: DexPair[] = [];
+  const pullbackQueue: DexPair[] = [];
+  const chartInterval = (p: DexPair): 1 | 5 =>
+    p.pairCreatedAt !== null && t0 - p.pairCreatedAt < cfg.analysis.oneMinuteMaxAgeH * 3_600_000 ? 1 : 5;
 
   for (const pair of pairs.values()) {
+    const flow = flowCheck(pair, t0);
+    if (!flow.ok) {
+      reject(result, "flow", flow.reason);
+      continue;
+    }
     const ageH = pair.pairCreatedAt === null ? null : (t0 - pair.pairCreatedAt) / 3_600_000;
     if (ageH !== null && ageH <= cfg.newLaunch.maxAgeH) {
       const r = evaluateNewLaunch(pair, t0);
-      if (r.ok) found.push({ pair, det: r.detection });
-      else reject(result, "new_launch", r.reason);
+      if (r.ok) {
+        found.push({ pair, det: r.detection });
+        continue;
+      }
+      reject(result, "new_launch", r.reason);
+      // Not a fresh-flow entry → maybe a first pullback after its pump.
+      const pb = pullbackPrefilter(pair, t0);
+      if (pb.ok) pullbackQueue.push(pair);
+      else reject(result, "pullback", pb.reason);
       continue;
     }
     const pre = trendPrefilter(pair, t0);
@@ -228,8 +249,23 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
       continue;
     }
     const r = evaluateTrendMomentum(candles);
-    if (r.ok) found.push({ pair, det: r.detection, candles5m: candles });
+    if (r.ok) found.push({ pair, det: r.detection, chart: { candles, intervalMin: 5 } });
     else reject(result, "trend", r.reason);
+  }
+
+  // Biggest impulse first.
+  pullbackQueue.sort((a, b) => Math.max(b.priceChange.h1, b.priceChange.h6) - Math.max(a.priceChange.h1, a.priceChange.h6));
+  if (pullbackQueue.length > cfg.firstPullback.maxOhlcvPerCycle) reject(result, "pullback", "OHLCV limiti (navbat)");
+  for (const pair of pullbackQueue.slice(0, cfg.firstPullback.maxOhlcvPerCycle)) {
+    const intervalMin = chartInterval(pair);
+    const candles = await candlesFor(pair.pairAddress, intervalMin, t0);
+    if (typeof candles === "string") {
+      reject(result, "pullback", candles === "limit" ? "OHLCV limiti (429)" : "OHLCV xato");
+      continue;
+    }
+    const r = evaluateFirstPullback(pair, candles, t0);
+    if (r.ok) found.push({ pair, det: r.detection, chart: { candles, intervalMin } });
+    else reject(result, "pullback", r.reason);
   }
   result.setups = found.length;
 
@@ -241,7 +277,7 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
     safety: await getSafety(s.pair.mint, s.det.maxTop10Pct),
   }));
 
-  for (const { pair, det, candles5m, safety } of checked) {
+  for (const { pair, det, chart, safety } of checked) {
     result.safetyChecked++;
     const preview: DexPreview = {
       symbol: pair.symbol,
@@ -273,10 +309,9 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
       continue;
     }
 
-    // Chart: young pairs on 1m, older ones on 5m (trend already has its 5m candles).
-    const young = pair.pairCreatedAt !== null && t0 - pair.pairCreatedAt < cfg.analysis.oneMinuteMaxAgeH * 3_600_000;
-    const intervalMin: 1 | 5 = young ? 1 : 5;
-    const candles = candles5m && intervalMin === 5 ? candles5m : await candlesFor(pair.pairAddress, intervalMin, t0);
+    // Chart: young pairs on 1m, older ones on 5m (reuse the strategy's candles when they match).
+    const intervalMin = chartInterval(pair);
+    const candles = chart && chart.intervalMin === intervalMin ? chart.candles : await candlesFor(pair.pairAddress, intervalMin, t0);
     if (typeof candles === "string") {
       skip(candles === "limit" ? "grafik: OHLCV limiti" : "grafik: OHLCV xato");
       continue;

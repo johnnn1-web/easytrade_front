@@ -1,8 +1,12 @@
+import { DEX_CONFIG } from "./config";
 import type { DexDetection, DexPair, DexSafety, DexStatus, EntryPlan } from "./types";
+
+const optPct = (x: number | null | undefined) => (x === null || x === undefined ? "?" : `${x.toFixed(0)}%`);
 
 const STRATEGY_TITLE: Record<DexDetection["strategy"], string> = {
   new_launch: "NEW LAUNCH",
   trend_momentum: "TREND MOMENTUM",
+  first_pullback: "FIRST PULLBACK",
 };
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -48,13 +52,15 @@ export function formatDexSignal(p: DexPair, d: DexDetection, plan: EntryPlan, sa
     "",
     entryLine,
     `🛑 SL ${fmtTokenPrice(plan.stopLoss)} (${fromEntry(plan.stopLoss)})`,
-    `🎯 TP1 ${fmtTokenPrice(plan.tp1)} (${fromEntry(plan.tp1)}) · TP2 ${fmtTokenPrice(plan.tp2)} (${fromEntry(plan.tp2)})`,
+    `🎯 TP1 ${fmtTokenPrice(plan.tp1)} (${fromEntry(plan.tp1)}) — yarmini yop, stop BE`,
+    `🏃 Qolgani trailing (−${DEX_CONFIG.lifecycle.trailPct[d.strategy]}% cho'qqidan) · TP2 ${fmtTokenPrice(plan.tp2)} (${fromEntry(plan.tp2)}) dan keyin trail 2x tor`,
     "",
     "<b>Grafik:</b>",
     ...plan.notes.map((n) => `• ${esc(n)}`),
     "<b>Oqim:</b>",
     ...d.reasons.map((r) => `• ${esc(r)}`),
     `Xavfsizlik ${LEVEL_ICON[safety.level]} mint${safety.mintAuthority ? "✖" : "✔"} freeze${safety.freezeAuthority ? "✖" : "✔"} LP ${lp} · top10 ${top10}`,
+    `Holder max ${optPct(safety.maxHolderPct)} · insiderlar ${optPct(safety.insiderPct)} · dev ${optPct(safety.creatorPct)}`,
     "",
     `<a href="${p.url}">DexScreener</a> · <code>${p.mint}</code>`,
     `<i>Paper trade · ${d.timeStopH}h · memecoin — yuqori xavf</i>`,
@@ -65,7 +71,8 @@ export function formatDexSignal(p: DexPair, d: DexDetection, plan: EntryPlan, sa
 const EVENT_TEXT: Partial<Record<DexStatus | "filled", string>> = {
   filled: "📥 Zonaga tushdi — kirildi",
   expired: "⌛ Zona kelmadi — signal bekor (savdo yo'q)",
-  tp1: "✅ TP1 — yarmi yopildi, stop kirishga (BE)",
+  tp1: "✅ TP1 — yarmi yopildi, stop BE, qolgani trailing",
+  trail: "🏁 Trailing stop — runner yopildi",
   tp2: "🎯 TP2 — to'liq yopildi",
   sl: "🛑 Stop",
   be: "⚪ BE — qolgan qism kirish narxida yopildi",
