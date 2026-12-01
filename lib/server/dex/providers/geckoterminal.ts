@@ -22,34 +22,46 @@ async function poolBaseMints(path: string): Promise<string[]> {
 export const getNewPoolMints = () => poolBaseMints("new_pools");
 export const getTrendingPoolMints = () => poolBaseMints("trending_pools");
 
-/** Closed candles only change once per 5m bucket, so a warm instance reuses them. */
+/** Closed candles only change once per candle, so a warm instance reuses them within the bucket. */
 const candleCache = new Map<string, { bucket: number; candles: Candle[] }>();
 
 /**
- * Closed 5m candles, ascending. The still-forming candle is dropped.
- * `limit` includes the forming one, so ask for a few more than you need.
- * `fromCache` tells the caller no request was spent.
+ * Closed candles (1m or 5m), ascending. The still-forming candle is dropped.
+ * `limit` includes the forming one. `fromCache` = no request was spent.
  */
-export async function getOhlcv5mCached(poolAddress: string, limit: number, nowMs = Date.now()): Promise<{ candles: Candle[]; fromCache: boolean }> {
-  const bucket = Math.floor(nowMs / 300_000);
-  const hit = candleCache.get(poolAddress);
+export async function getOhlcvCached(
+  poolAddress: string,
+  intervalMin: 1 | 5,
+  limit: number,
+  nowMs = Date.now(),
+): Promise<{ candles: Candle[]; fromCache: boolean }> {
+  const key = `${poolAddress}:${intervalMin}`;
+  const bucket = Math.floor(nowMs / (intervalMin * 60_000));
+  const hit = candleCache.get(key);
+  // Callers use one fixed `limit` per interval, so a same-bucket hit is always complete.
   if (hit && hit.bucket === bucket) return { candles: hit.candles, fromCache: true };
-  const candles = await getOhlcv5m(poolAddress, limit, nowMs);
-  candleCache.set(poolAddress, { bucket, candles });
+  const candles = await getOhlcv(poolAddress, intervalMin, limit, nowMs);
+  candleCache.set(key, { bucket, candles });
   if (candleCache.size > 500) candleCache.delete(candleCache.keys().next().value!);
   return { candles, fromCache: false };
 }
 
-export async function getOhlcv5m(poolAddress: string, limit: number, nowMs = Date.now()): Promise<Candle[]> {
+/** Cached candles for the current bucket, or null — never makes a request. */
+export function peekOhlcvCache(poolAddress: string, intervalMin: 1 | 5, nowMs = Date.now()): Candle[] | null {
+  const hit = candleCache.get(`${poolAddress}:${intervalMin}`);
+  return hit && hit.bucket === Math.floor(nowMs / (intervalMin * 60_000)) ? hit.candles : null;
+}
+
+export async function getOhlcv(poolAddress: string, intervalMin: 1 | 5, limit: number, nowMs = Date.now()): Promise<Candle[]> {
   const res = await getJson<{ data?: { attributes?: { ohlcv_list?: number[][] } } }>(
     `${BASE}/networks/${DEX_CONFIG.chain}/pools/${poolAddress}/ohlcv/minute`,
-    { aggregate: 5, limit, currency: "usd" },
+    { aggregate: intervalMin, limit, currency: "usd" },
     10_000,
     HEADERS,
   );
   const nowSec = nowMs / 1000;
   return (res.data?.attributes?.ohlcv_list ?? [])
     .map(([t, o, h, l, c, v]) => ({ t: t!, o: o!, h: h!, l: l!, c: c!, v: v! }))
-    .filter((k) => k.t + 300 <= nowSec)
+    .filter((k) => k.t + intervalMin * 60 <= nowSec)
     .sort((a, b) => a.t - b.t);
 }

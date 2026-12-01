@@ -1,36 +1,41 @@
 /**
  * DEX scanner cycle (Solana). cron-job.org → /api/dex/run every minute.
  *
- * 1. Lifecycle: re-price active paper trades by their pair, close on TP/SL/BE/time/rug, reply on Telegram.
+ * 1. Lifecycle: re-price active paper trades by their pair (zone fills, TP/SL/BE/time/rug), reply on Telegram.
  * 2. Discovery: DexScreener + GeckoTerminal → unique mints, minus active and cooled-down ones.
- * 3. Pair data (DexScreener) → strategy A (fresh pairs) or B pre-filter → 5m candles → strategy B.
- * 4. Best setups → RugCheck → save + Telegram.
+ * 3. Detection: strategy A on pair data; strategy B pre-filter → 5m candles → 4h breakout.
+ * 4. Best detections → RugCheck → chart analysis (entry zone, structural stop, targets) → save + Telegram (chart + text).
  *
- * `dryRun` touches neither Mongo nor Telegram and returns the setups it would have sent.
+ * GeckoTerminal is the bottleneck (bursts get 429): one shared budget per cycle, sequential, cached per candle.
+ * `dryRun` touches neither Mongo nor Telegram and returns what it would have sent.
  */
 import { env } from "../config/env";
 import { DexSignal } from "../models/DexSignal";
-import { isTelegramConfigured, sendTelegramMessage } from "../services/telegram.service";
+import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
 import { mapLimit } from "../signal-engine/data/live";
+import { RateLimitError } from "../signal-engine/providers/runtime";
+import { analyzeEntry } from "./analysis";
+import { buildDexSignalChart } from "./chart";
 import { DEX_CONFIG } from "./config";
 import { advanceTrade, riskPct, type LiveTrade } from "./lifecycle";
 import { getBestPairs, getPairsByAddress } from "./providers/dexscreener";
-import { RateLimitError } from "../signal-engine/providers/runtime";
-import { getOhlcv5mCached } from "./providers/geckoterminal";
+import { getOhlcvCached, peekOhlcvCache } from "./providers/geckoterminal";
 import { getSafety } from "./providers/rugcheck";
 import { evaluateNewLaunch } from "./strategies/new-launch";
 import { evaluateTrendMomentum, trendPrefilter } from "./strategies/trend-momentum";
 import { formatDexSignal, formatDexUpdate } from "./telegram-format";
-import { DEX_ACTIVE_STATUSES, type DexPair, type DexSafety, type DexSetup } from "./types";
+import { DEX_ACTIVE_STATUSES, type Candle, type DexDetection, type DexPair, type DexSafety, type EntryPlan } from "./types";
 import { discoverMints, type Discovery } from "./universe";
 
 export interface DexPreview {
   symbol: string;
   mint: string;
-  strategy: DexSetup["strategy"];
-  entry: number;
+  strategy: DexDetection["strategy"];
   score: number;
   safety: Pick<DexSafety, "ok" | "level" | "failReasons"> | null;
+  /** Chart analysis outcome: the plan, or why there is no trade. */
+  plan: Pick<EntryPlan, "mode" | "entry" | "zoneLow" | "zoneHigh" | "stopLoss" | "tp1" | "tp2" | "notes"> | null;
+  rejected: string | null;
   url: string;
 }
 
@@ -59,6 +64,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const telegramOn = () => env.DEX_TELEGRAM_ENABLED && isTelegramConfigured();
 
+const ACTIVE = new Set<string>(DEX_ACTIVE_STATUSES);
+
 async function updateActive(result: DexRunResult, now: Date): Promise<string[]> {
   const active = await DexSignal.find({ status: { $in: DEX_ACTIVE_STATUSES } });
   if (!active.length) return [];
@@ -74,6 +81,8 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
       stopLoss: sig.stopLoss,
       tp1: sig.tp1,
       tp2: sig.tp2,
+      zoneHigh: sig.zoneHigh ?? null,
+      fillBy: sig.fillBy ?? null,
       entryLiquidityUsd: sig.entryLiquidityUsd,
       createdAt: sig.createdAt,
       timeStopAt: sig.timeStopAt,
@@ -81,9 +90,15 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
       maxUpPct: sig.maxUpPct ?? 0,
       maxDownPct: sig.maxDownPct ?? 0,
     };
-    // Without a fresh quote only the time stop can fire (liquidity unknown).
+    // Without a fresh quote only time-based events can fire (liquidity unknown).
     const u = advanceTrade(trade, price, pair ? pair.liquidityUsd : null, now);
 
+    if (u.fillPrice !== null) {
+      sig.entry = u.fillPrice;
+      sig.riskPct = riskPct({ entry: u.fillPrice, stopLoss: sig.stopLoss });
+      sig.filledAt = now;
+      sig.timeStopAt = new Date(now.getTime() + (sig.timeStopH ?? 6) * 3_600_000);
+    }
     sig.status = u.status;
     sig.realizedPct = u.realizedPct;
     sig.maxUpPct = u.maxUpPct;
@@ -93,8 +108,9 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
       sig.lastLiquidityUsd = pair.liquidityUsd;
       sig.lastCheckedAt = now;
     }
-    for (const ev of u.events) sig.history.push({ status: ev, at: now, price: ev === "tp1" ? sig.tp1 : u.exitPrice ?? price, note: null });
-    if (u.resultPct !== null) {
+    const eventPrice = (ev: string) => (ev === "filled" ? u.fillPrice! : ev === "tp1" ? sig.tp1 : u.exitPrice ?? price);
+    for (const ev of u.events) sig.history.push({ status: ev, at: now, price: eventPrice(ev), note: null });
+    if (u.resultPct !== null || u.status === "expired") {
       sig.resultPct = u.resultPct;
       sig.resultR = u.resultR;
       sig.exitPrice = u.exitPrice;
@@ -107,17 +123,46 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
     if (u.events.length && telegramOn()) {
       for (const ev of u.events) {
         const isLast = ev === u.events[u.events.length - 1];
-        const text = formatDexUpdate(sig.symbol, ev, ev === "tp1" ? sig.tp1 : u.exitPrice ?? price, isLast ? u : { resultPct: null, resultR: null });
+        const text = formatDexUpdate(sig.symbol, ev, eventPrice(ev), isLast ? u : { resultPct: null, resultR: null });
         await sendTelegramMessage(text, { replyTo: sig.telegramMessageId }).catch((e) => result.errors.push(`tg update ${sig.symbol}: ${String(e)}`));
       }
     }
   }
-  return active.filter((s) => DEX_ACTIVE_STATUSES.includes(s.status as (typeof DEX_ACTIVE_STATUSES)[number])).map((s) => s.mint);
+  return active.filter((s) => ACTIVE.has(s.status)).map((s) => s.mint);
 }
 
 function reject(result: DexRunResult, strategy: string, reason: string) {
   const key = `${strategy}: ${reason}`;
   result.rejections[key] = (result.rejections[key] ?? 0) + 1;
+}
+
+/** One GeckoTerminal budget per cycle: sequential, spaced, stops for the cycle at the first 429. */
+function gtClient(result: DexRunResult) {
+  const cfg = DEX_CONFIG;
+  let left = cfg.analysis.gtBudgetPerCycle;
+  let blocked = false;
+  return async (pool: string, intervalMin: 1 | 5, nowMs: number): Promise<Candle[] | "limit" | "error"> => {
+    if (blocked) return "limit";
+    const limit = intervalMin === 1 ? cfg.analysis.candles1m : cfg.analysis.candles5m;
+    try {
+      // A cache hit is free, so try it even with no budget left.
+      if (left <= 0) return peekOhlcvCache(pool, intervalMin, nowMs) ?? "limit";
+      const { candles, fromCache } = await getOhlcvCached(pool, intervalMin, limit, nowMs);
+      if (!fromCache) {
+        left--;
+        result.ohlcvFetched++;
+        await sleep(cfg.trendMomentum.ohlcvSpacingMs);
+      }
+      return candles;
+    } catch (e) {
+      if (e instanceof RateLimitError) {
+        blocked = true;
+        return "limit";
+      }
+      result.errors.push(`ohlcv ${pool}: ${String(e)}`);
+      return "error";
+    }
+  };
 }
 
 export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexRunResult> {
@@ -129,6 +174,7 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
     dryRun, tookMs: 0, sources: {} as Discovery["sources"], candidates: 0, pairs: 0, ohlcvFetched: 0, setups: 0,
     safetyChecked: 0, safetyFailed: 0, sent: 0, sentSymbols: [], active: 0, updated: 0, closed: 0, rejections: {}, preview: [], errors: [],
   };
+  const candlesFor = gtClient(result);
 
   // 1. Lifecycle
   let activeMints: string[] = [];
@@ -154,17 +200,17 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   result.candidates = mints.length;
   if (!mints.length) return { ...result, tookMs: Date.now() - t0 };
 
-  // 3. Pairs → strategies
+  // 3. Detection
   const pairs = await getBestPairs(mints);
   result.pairs = pairs.size;
-  const setups: { pair: DexPair; setup: DexSetup }[] = [];
+  const found: { pair: DexPair; det: DexDetection; candles5m?: Candle[] }[] = [];
   const trendQueue: DexPair[] = [];
 
   for (const pair of pairs.values()) {
     const ageH = pair.pairCreatedAt === null ? null : (t0 - pair.pairCreatedAt) / 3_600_000;
     if (ageH !== null && ageH <= cfg.newLaunch.maxAgeH) {
       const r = evaluateNewLaunch(pair, t0);
-      if (r.ok) setups.push({ pair, setup: r.setup });
+      if (r.ok) found.push({ pair, det: r.detection });
       else reject(result, "new_launch", r.reason);
       continue;
     }
@@ -174,69 +220,81 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   }
 
   trendQueue.sort((a, b) => b.volume.m5 / Math.max(b.volume.h1, 1) - a.volume.m5 / Math.max(a.volume.h1, 1));
-  const toFetch = trendQueue.slice(0, cfg.trendMomentum.maxOhlcvPerCycle);
-  if (trendQueue.length > toFetch.length) reject(result, "trend", "OHLCV limiti (navbat)");
-  // GeckoTerminal rate-limits bursts: one request at a time, spaced, and stop at the first 429.
-  let rateLimited = false;
-  for (const pair of toFetch) {
-    if (rateLimited) {
-      reject(result, "trend", "OHLCV limiti (429)");
+  if (trendQueue.length > cfg.trendMomentum.maxOhlcvPerCycle) reject(result, "trend", "OHLCV limiti (navbat)");
+  for (const pair of trendQueue.slice(0, cfg.trendMomentum.maxOhlcvPerCycle)) {
+    const candles = await candlesFor(pair.pairAddress, 5, t0);
+    if (typeof candles === "string") {
+      reject(result, "trend", candles === "limit" ? "OHLCV limiti (429)" : "OHLCV xato");
       continue;
     }
-    try {
-      const { candles, fromCache } = await getOhlcv5mCached(pair.pairAddress, cfg.trendMomentum.breakoutLookback + 3, t0);
-      if (!fromCache) {
-        result.ohlcvFetched++;
-        await sleep(cfg.trendMomentum.ohlcvSpacingMs);
-      }
-      const r = evaluateTrendMomentum(pair, candles);
-      if (r.ok) setups.push({ pair, setup: r.setup });
-      else reject(result, "trend", r.reason);
-    } catch (e) {
-      if (e instanceof RateLimitError) rateLimited = true;
-      reject(result, "trend", rateLimited ? "OHLCV limiti (429)" : "OHLCV xato");
-      if (!rateLimited) result.errors.push(`ohlcv ${pair.symbol}: ${String(e)}`);
-    }
+    const r = evaluateTrendMomentum(candles);
+    if (r.ok) found.push({ pair, det: r.detection, candles5m: candles });
+    else reject(result, "trend", r.reason);
   }
-  result.setups = setups.length;
+  result.setups = found.length;
 
-  // 4. Safety → save → Telegram, best scores first, within the active cap.
+  // 4. Safety → chart analysis → save → Telegram, best scores first, within the active cap.
   const slots = Math.max(0, Math.min(cfg.limits.maxNewPerCycle, cfg.limits.maxActive - activeMints.length));
-  setups.sort((a, b) => b.setup.score - a.setup.score);
-  const checked = await mapLimit(setups.slice(0, cfg.limits.maxSafetyChecks), 2, async (s) => ({
+  found.sort((a, b) => b.det.score - a.det.score);
+  const checked = await mapLimit(found.slice(0, cfg.limits.maxSafetyChecks), 2, async (s) => ({
     ...s,
-    safety: await getSafety(s.pair.mint, s.setup.maxTop10Pct),
+    safety: await getSafety(s.pair.mint, s.det.maxTop10Pct),
   }));
 
-  for (const { pair, setup, safety } of checked) {
+  for (const { pair, det, candles5m, safety } of checked) {
     result.safetyChecked++;
-    result.preview.push({
+    const preview: DexPreview = {
       symbol: pair.symbol,
       mint: pair.mint,
-      strategy: setup.strategy,
-      entry: setup.entry,
-      score: setup.score,
+      strategy: det.strategy,
+      score: det.score,
       safety: safety ? { ok: safety.ok, level: safety.level, failReasons: safety.failReasons } : null,
+      plan: null,
+      rejected: null,
       url: pair.url,
-    });
+    };
+    result.preview.push(preview);
+    const skip = (reason: string) => {
+      preview.rejected = reason;
+      reject(result, det.strategy, reason);
+    };
+
     if (!safety) {
-      reject(result, setup.strategy, "RugCheck javob bermadi");
+      skip("RugCheck javob bermadi");
       continue;
     }
     if (!safety.ok) {
       result.safetyFailed++;
-      reject(result, setup.strategy, `xavfsizlik: ${safety.failReasons[0]}`);
+      skip(`xavfsizlik: ${safety.failReasons[0]}`);
       continue;
     }
     if (result.sent >= slots) {
-      reject(result, setup.strategy, "faol signallar limiti");
+      skip("faol signallar limiti");
       continue;
     }
+
+    // Chart: young pairs on 1m, older ones on 5m (trend already has its 5m candles).
+    const young = pair.pairCreatedAt !== null && t0 - pair.pairCreatedAt < cfg.analysis.oneMinuteMaxAgeH * 3_600_000;
+    const intervalMin: 1 | 5 = young ? 1 : 5;
+    const candles = candles5m && intervalMin === 5 ? candles5m : await candlesFor(pair.pairAddress, intervalMin, t0);
+    if (typeof candles === "string") {
+      skip(candles === "limit" ? "grafik: OHLCV limiti" : "grafik: OHLCV xato");
+      continue;
+    }
+    const analysis = analyzeEntry(det, candles, pair.priceUsd, intervalMin);
+    if (!analysis.ok) {
+      skip(`grafik: ${analysis.reason}`);
+      continue;
+    }
+    const plan = analysis.plan;
+    preview.plan = { mode: plan.mode, entry: plan.entry, zoneLow: plan.zoneLow, zoneHigh: plan.zoneHigh, stopLoss: plan.stopLoss, tp1: plan.tp1, tp2: plan.tp2, notes: plan.notes };
+
     result.sent++;
     result.sentSymbols.push(pair.symbol);
     if (dryRun) continue;
 
     try {
+      const isZone = plan.mode === "zone";
       const doc = await DexSignal.create({
         mint: pair.mint,
         symbol: pair.symbol,
@@ -244,28 +302,49 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
         pairAddress: pair.pairAddress,
         dexId: pair.dexId,
         url: pair.url,
-        strategy: setup.strategy,
-        status: "open",
-        entry: setup.entry,
-        stopLoss: setup.stopLoss,
-        tp1: setup.tp1,
-        tp2: setup.tp2,
-        riskPct: riskPct(setup),
-        timeStopAt: new Date(t0 + setup.timeStopH * 3_600_000),
+        strategy: det.strategy,
+        status: isZone ? "pending" : "open",
+        entryMode: plan.mode,
+        zoneLow: plan.zoneLow,
+        zoneHigh: plan.zoneHigh,
+        fillBy: isZone ? new Date(t0 + plan.validMin * 60_000) : null,
+        filledAt: isZone ? null : now,
+        plannedEntry: plan.entry,
+        timeStopH: det.timeStopH,
+        entry: plan.entry,
+        stopLoss: plan.stopLoss,
+        tp1: plan.tp1,
+        tp2: plan.tp2,
+        riskPct: riskPct(plan),
+        // Zone orders get their time stop when they fill (lifecycle resets it).
+        timeStopAt: new Date(t0 + ((isZone ? plan.validMin / 60 : 0) + det.timeStopH) * 3_600_000),
         entryLiquidityUsd: pair.liquidityUsd,
         entryFdv: pair.fdv,
         pairCreatedAt: pair.pairCreatedAt ? new Date(pair.pairCreatedAt) : null,
         lastPrice: pair.priceUsd,
         lastLiquidityUsd: pair.liquidityUsd,
         lastCheckedAt: now,
-        reasons: setup.reasons,
+        reasons: det.reasons,
+        notes: plan.notes,
+        levels: plan.levels,
         safety,
-        features: { volume: pair.volume, priceChange: pair.priceChange, txns: pair.txns, marketCap: pair.marketCap, boosts: pair.boosts, score: setup.score },
-        history: [{ status: "open", at: now, price: setup.entry, note: null }],
+        features: { volume: pair.volume, priceChange: pair.priceChange, txns: pair.txns, marketCap: pair.marketCap, boosts: pair.boosts, score: det.score },
+        history: [{ status: isZone ? "pending" : "open", at: now, price: pair.priceUsd, note: null }],
       });
       if (telegramOn()) {
+        const text = formatDexSignal(pair, det, plan, safety, t0);
         try {
-          doc.telegramMessageId = await sendTelegramMessage(formatDexSignal(pair, setup, safety, t0));
+          let messageId: number;
+          try {
+            const png = buildDexSignalChart(pair, det, plan, candles);
+            // Photo captions are capped at 1024 chars; longer texts go as a reply to the chart.
+            messageId = text.length <= 1024 ? await sendTelegramPhoto(png, text) : await sendTelegramPhoto(png, `🟣 <b>DEX · $${pair.symbol}</b>`);
+            if (text.length > 1024) await sendTelegramMessage(text, { replyTo: messageId });
+          } catch (chartError) {
+            result.errors.push(`chart ${pair.symbol}: ${String(chartError)}`);
+            messageId = await sendTelegramMessage(text);
+          }
+          doc.telegramMessageId = messageId;
           await doc.save();
         } catch (e) {
           result.errors.push(`tg ${pair.symbol}: ${String(e)}`);

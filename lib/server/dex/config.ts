@@ -22,9 +22,6 @@ export const DEX_CONFIG = {
     minTxns5m: 40,
     /** h1 must be up, but not a vertical move we would be chasing. */
     maxChange1hPct: 300,
-    slPct: 25,
-    tp1Pct: 40,
-    tp2Pct: 100,
     timeStopH: 6,
     maxTop10Pct: 30,
   },
@@ -36,23 +33,52 @@ export const DEX_CONFIG = {
     /** Cheap pre-filter before fetching candles: 5m volume vs the 1h average 5m volume. */
     prefilterVolRatio: 1.5,
     /**
-     * GeckoTerminal OHLCV candidates per cycle. The free API 429s on bursts, so calls are
-     * sequential and spaced; candles are cached per 5m bucket, so repeats cost nothing.
+     * Trend candidates whose candles are fetched per cycle (shares analysis.gtBudgetPerCycle).
+     * The free API 429s on bursts, so calls are sequential and spaced; candles are cached per bucket.
      */
-    maxOhlcvPerCycle: 4,
+    maxOhlcvPerCycle: 3,
     ohlcvSpacingMs: 2_500,
     /** 4h of 5m candles. */
     breakoutLookback: 48,
     /** Volume of the breakout candle vs the average of the previous 12 candles (1h). */
     minVolMultiple: 3,
-    minRiskPct: 4,
-    maxRiskPct: 15,
-    /** Skip when the live price already ran this far above the breakout close. */
-    maxChasePct: 5,
-    tp1R: 1.5,
-    tp2R: 3,
     timeStopH: 24,
     maxTop10Pct: 40,
+  },
+
+  /** Chart analysis → entry zone, structural stop and targets (analysis.ts). */
+  analysis: {
+    /** Pairs younger than this are read on 1m candles, older ones on 5m. */
+    oneMinuteMaxAgeH: 3,
+    candles1m: 120,
+    candles5m: 120,
+    minCandles: 15,
+    atrPeriod: 14,
+    /** Swing pivots: a low with this many higher lows on each side. */
+    swingPivot: 2,
+    /** Price more than this many ATRs above the support → wait for a pullback (zone entry). */
+    maxMarketExtensionAtr: 1.5,
+    /** Zone = support … support + zoneWidthAtr × ATR. */
+    zoneWidthAtr: 0.6,
+    /** Stop = swing low − slBufferAtr × ATR. */
+    slBufferAtr: 0.5,
+    /** TP1 must be at least this many R away, else no trade. */
+    minTp1R: 1.2,
+    /** TP1 used when the previous top is too close (or already broken). */
+    fallbackTp1R: 1.5,
+    tp2R: 3,
+    /** Last closed candle: upper wick ≥ this share of its range and a red close → seller rejection. */
+    rejectionWickRatio: 0.6,
+    /** Max price distance above the support, in ATRs — further than this is a chase, not a setup. */
+    maxExtensionAtr: 6,
+    risk: {
+      new_launch: { minPct: 8, maxPct: 35 },
+      trend_momentum: { minPct: 4, maxPct: 15 },
+    },
+    /** Minutes a zone order waits for the pullback. */
+    zoneValidMin: { new_launch: 45, trend_momentum: 120 },
+    /** GeckoTerminal requests per cycle for all strategies (bursts get 429). */
+    gtBudgetPerCycle: 4,
   },
 
   safety: {

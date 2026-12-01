@@ -1,7 +1,7 @@
 import { apiFetch } from "./client";
 
 export type DexStrategyId = "new_launch" | "trend_momentum";
-export type DexStatus = "open" | "tp1" | "tp2" | "sl" | "be" | "timeout" | "rug";
+export type DexStatus = "pending" | "open" | "tp1" | "tp2" | "sl" | "be" | "timeout" | "rug" | "expired";
 
 export interface DexStrategyStats {
   signals: number;
@@ -45,6 +45,12 @@ export interface DexSignalRecord {
   url: string;
   strategy: DexStrategyId;
   status: DexStatus;
+  entryMode: "market" | "zone";
+  zoneLow: number | null;
+  zoneHigh: number | null;
+  fillBy: string | null;
+  filledAt: string | null;
+  plannedEntry: number | null;
   entry: number;
   stopLoss: number;
   tp1: number;
@@ -60,6 +66,8 @@ export interface DexSignalRecord {
   lastPrice: number | null;
   lastLiquidityUsd: number | null;
   reasons: string[];
+  /** Chart analysis: why the entry / stop / targets sit where they do. */
+  notes: string[];
   safety: DexSafetyRecord | null;
   createdAt: string;
   closedAt: string | null;

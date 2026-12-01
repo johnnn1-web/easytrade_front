@@ -20,7 +20,16 @@ const dexSignalSchema = new Schema(
     dexId: { type: String, default: "" },
     url: { type: String, required: true },
     strategy: { type: String, enum: ["new_launch", "trend_momentum"], required: true, index: true },
-    status: { type: String, enum: ["open", "tp1", "tp2", "sl", "be", "timeout", "rug"], default: "open", index: true },
+    status: { type: String, enum: ["pending", "open", "tp1", "tp2", "sl", "be", "timeout", "rug", "expired"], default: "open", index: true },
+    /** market = entered at signal time; zone = limit order in [zoneLow, zoneHigh] until fillBy. */
+    entryMode: { type: String, enum: ["market", "zone"], default: "market" },
+    zoneLow: { type: Number, default: null },
+    zoneHigh: { type: Number, default: null },
+    fillBy: { type: Date, default: null },
+    filledAt: { type: Date, default: null },
+    /** Entry the plan assumed (zone middle or market price); `entry` becomes the real fill. */
+    plannedEntry: { type: Number, default: null },
+    timeStopH: { type: Number, default: null },
 
     entry: { type: Number, required: true },
     stopLoss: { type: Number, required: true },
@@ -44,6 +53,10 @@ const dexSignalSchema = new Schema(
     closedAt: { type: Date, default: null },
 
     reasons: { type: [String], default: [] },
+    /** Chart analysis: why the entry / stop / targets sit where they do. */
+    notes: { type: [String], default: [] },
+    /** ChartLevels snapshot (VWAP, ATR, swing low, previous top, support). */
+    levels: { type: Schema.Types.Mixed, default: null },
     /** DexSafety snapshot at entry. */
     safety: { type: Schema.Types.Mixed, default: null },
     /** Pair snapshot at entry (volume, txns, priceChange …) for later analysis. */

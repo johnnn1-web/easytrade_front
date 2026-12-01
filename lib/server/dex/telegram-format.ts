@@ -1,6 +1,6 @@
-import type { DexPair, DexSafety, DexSetup, DexStatus } from "./types";
+import type { DexDetection, DexPair, DexSafety, DexStatus, EntryPlan } from "./types";
 
-const STRATEGY_TITLE: Record<DexSetup["strategy"], string> = {
+const STRATEGY_TITLE: Record<DexDetection["strategy"], string> = {
   new_launch: "NEW LAUNCH",
   trend_momentum: "TREND MOMENTUM",
 };
@@ -33,29 +33,38 @@ export function fmtAge(ms: number): string {
 
 const LEVEL_ICON: Record<DexSafety["level"], string> = { green: "🟢", yellow: "🟡", red: "🔴" };
 
-export function formatDexSignal(p: DexPair, s: DexSetup, safety: DexSafety, nowMs: number): string {
-  const pctFromEntry = (x: number) => signedPct(((x - s.entry) / s.entry) * 100, 0);
+/** Signal text (HTML). Kept under Telegram's 1024-char photo caption limit where possible. */
+export function formatDexSignal(p: DexPair, d: DexDetection, plan: EntryPlan, safety: DexSafety, nowMs: number): string {
+  const fromEntry = (x: number) => signedPct(((x - plan.entry) / plan.entry) * 100, 0);
   const lp = safety.lpLockedPct === null ? "?" : `${safety.lpLockedPct.toFixed(0)}%`;
   const top10 = safety.top10Pct === null ? "?" : `${safety.top10Pct.toFixed(0)}%`;
-  const bs = p.txns.m5.sells === 0 ? p.txns.m5.buys : p.txns.m5.buys / p.txns.m5.sells;
+  const entryLine =
+    plan.mode === "market"
+      ? `🟢 <b>Kirish: hozir</b> ${fmtTokenPrice(plan.entry)}`
+      : `⏳ <b>Kirish zonasi:</b> ${fmtTokenPrice(plan.zoneLow)} – ${fmtTokenPrice(plan.zoneHigh)} (${plan.validMin} daq ichida, hozir ${fmtTokenPrice(p.priceUsd)})`;
   const lines = [
-    `🟣 <b>DEX · SOL · ${STRATEGY_TITLE[s.strategy]}</b>`,
-    `<b>$${esc(p.symbol)}</b> ${esc(p.name)}${p.pairCreatedAt ? ` (yoshi ${fmtAge(nowMs - p.pairCreatedAt)})` : ""}`,
-    `Narx: ${fmtTokenPrice(s.entry)} | MC: ${fmtUsdShort(p.marketCap || p.fdv)} | Liq: ${fmtUsdShort(p.liquidityUsd)}`,
-    `5m: hajm ${fmtUsdShort(p.volume.m5)} · B/S ${bs.toFixed(1)} · ${signedPct(p.priceChange.m5)} | 1h ${signedPct(p.priceChange.h1, 0)}`,
-    `Xavfsizlik ${LEVEL_ICON[safety.level]}: mint${safety.mintAuthority ? "✖" : "✔"} freeze${safety.freezeAuthority ? "✖" : "✔"} LP ${lp} · top10 ${top10}${safety.warnings.length ? ` · ⚠️ ${esc(safety.warnings.slice(0, 2).join(", "))}` : ""}`,
-    `SL ${fmtTokenPrice(s.stopLoss)} (${pctFromEntry(s.stopLoss)}) · TP1 ${pctFromEntry(s.tp1)} · TP2 ${pctFromEntry(s.tp2)} · ${s.timeStopH}h`,
+    `🟣 <b>DEX · SOL · ${STRATEGY_TITLE[d.strategy]}</b>`,
+    `<b>$${esc(p.symbol)}</b>${p.pairCreatedAt ? ` · yoshi ${fmtAge(nowMs - p.pairCreatedAt)}` : ""} · MC ${fmtUsdShort(p.marketCap || p.fdv)} · Liq ${fmtUsdShort(p.liquidityUsd)}`,
     "",
-    "<b>Nega:</b>",
-    ...s.reasons.map((r) => `• ${esc(r)}`),
+    entryLine,
+    `🛑 SL ${fmtTokenPrice(plan.stopLoss)} (${fromEntry(plan.stopLoss)})`,
+    `🎯 TP1 ${fmtTokenPrice(plan.tp1)} (${fromEntry(plan.tp1)}) · TP2 ${fmtTokenPrice(plan.tp2)} (${fromEntry(plan.tp2)})`,
+    "",
+    "<b>Grafik:</b>",
+    ...plan.notes.map((n) => `• ${esc(n)}`),
+    "<b>Oqim:</b>",
+    ...d.reasons.map((r) => `• ${esc(r)}`),
+    `Xavfsizlik ${LEVEL_ICON[safety.level]} mint${safety.mintAuthority ? "✖" : "✔"} freeze${safety.freezeAuthority ? "✖" : "✔"} LP ${lp} · top10 ${top10}`,
     "",
     `<a href="${p.url}">DexScreener</a> · <code>${p.mint}</code>`,
-    "<i>Paper trade · memecoin — yuqori xavf</i>",
+    `<i>Paper trade · ${d.timeStopH}h · memecoin — yuqori xavf</i>`,
   ];
   return lines.join("\n");
 }
 
-const EVENT_TEXT: Partial<Record<DexStatus, string>> = {
+const EVENT_TEXT: Partial<Record<DexStatus | "filled", string>> = {
+  filled: "📥 Zonaga tushdi — kirildi",
+  expired: "⌛ Zona kelmadi — signal bekor (savdo yo'q)",
   tp1: "✅ TP1 — yarmi yopildi, stop kirishga (BE)",
   tp2: "🎯 TP2 — to'liq yopildi",
   sl: "🛑 Stop",
@@ -66,7 +75,7 @@ const EVENT_TEXT: Partial<Record<DexStatus, string>> = {
 
 export function formatDexUpdate(
   symbol: string,
-  event: DexStatus,
+  event: DexStatus | "filled",
   price: number,
   result: { resultPct: number | null; resultR: number | null },
 ): string {

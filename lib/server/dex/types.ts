@@ -2,8 +2,10 @@ export type DexStrategyId = "new_launch" | "trend_momentum";
 
 export const DEX_STRATEGIES: DexStrategyId[] = ["new_launch", "trend_momentum"];
 
-export const DEX_ACTIVE_STATUSES = ["open", "tp1"] as const;
-export const DEX_CLOSED_STATUSES = ["tp2", "sl", "be", "timeout", "rug"] as const;
+/** pending = waiting for price to reach the entry zone. */
+export const DEX_ACTIVE_STATUSES = ["pending", "open", "tp1"] as const;
+/** expired = the zone was never reached (no trade, not counted in results). */
+export const DEX_CLOSED_STATUSES = ["tp2", "sl", "be", "timeout", "rug", "expired"] as const;
 export type DexStatus = (typeof DEX_ACTIVE_STATUSES)[number] | (typeof DEX_CLOSED_STATUSES)[number];
 
 interface Window4 {
@@ -43,21 +45,55 @@ export interface Candle {
   v: number;
 }
 
-export interface DexSetup {
+/** What a strategy saw. Entry, stop and targets come from the chart analysis (analysis.ts). */
+export interface DexDetection {
   strategy: DexStrategyId;
+  timeStopH: number;
+  /** Upper bound for top-10 holders % (strategy specific). */
+  maxTop10Pct: number;
+  /** Used to rank detections when there are more than the cycle limit. */
+  score: number;
+  reasons: string[];
+  /** Level the move broke (trend: the 4h high) — a retest of it is a support candidate. */
+  breakoutLevel?: number;
+}
+
+export interface ChartLevels {
+  vwap: number;
+  atr: number;
+  atrPct: number;
+  swingLow: number;
+  /** Highest high in the window (resistance / previous top). */
+  recentHigh: number;
+  /** Support the entry zone sits on, and what it is. */
+  support: number;
+  supportKind: "vwap" | "swing_low" | "breakout";
+  /** Price distance above the support, in ATRs. */
+  extensionAtr: number;
+}
+
+export interface EntryPlan {
+  /** market = enter now; zone = wait for a pullback into [zoneLow, zoneHigh]. */
+  mode: "market" | "zone";
+  zoneLow: number;
+  zoneHigh: number;
+  /** Planned fill (market: current price, zone: zone middle). */
   entry: number;
   stopLoss: number;
   tp1: number;
   tp2: number;
-  timeStopH: number;
-  /** Upper bound for top-10 holders % (strategy specific). */
-  maxTop10Pct: number;
-  /** Used to rank setups when there are more than the cycle limit. */
-  score: number;
-  reasons: string[];
+  /** Zone orders expire after this many minutes. */
+  validMin: number;
+  /** Candle interval the analysis used, in minutes (1 or 5). */
+  intervalMin: number;
+  levels: ChartLevels;
+  /** Why each level sits where it does. */
+  notes: string[];
 }
 
-export type StrategyResult = { ok: true; setup: DexSetup } | { ok: false; reason: string };
+export type AnalysisResult = { ok: true; plan: EntryPlan } | { ok: false; reason: string };
+
+export type StrategyResult = { ok: true; detection: DexDetection } | { ok: false; reason: string };
 
 export interface DexSafety {
   ok: boolean;

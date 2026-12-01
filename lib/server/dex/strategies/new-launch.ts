@@ -1,6 +1,7 @@
 /**
  * A. New Launch — fresh pairs (15 min – 24 h) with real flow:
  * liquidity, 5m volume, buyers > sellers, price rising but not vertical.
+ * Detection only: entry, stop and targets come from the chart (analysis.ts).
  */
 import { DEX_CONFIG } from "../config";
 import { fmtAge, fmtUsdShort } from "../telegram-format";
@@ -24,15 +25,10 @@ export function evaluateNewLaunch(p: DexPair, nowMs: number): StrategyResult {
   if (!(p.priceChange.h1 > 0)) return { ok: false, reason: "1h narx tushyapti" };
   if (p.priceChange.h1 >= c.maxChange1hPct) return { ok: false, reason: "1h juda vertikal (chase)" };
 
-  const entry = p.priceUsd;
   return {
     ok: true,
-    setup: {
+    detection: {
       strategy: "new_launch",
-      entry,
-      stopLoss: entry * (1 - c.slPct / 100),
-      tp1: entry * (1 + c.tp1Pct / 100),
-      tp2: entry * (1 + c.tp2Pct / 100),
       timeStopH: c.timeStopH,
       maxTop10Pct: c.maxTop10Pct,
       // Flow per unit of liquidity, boosted by buy pressure.

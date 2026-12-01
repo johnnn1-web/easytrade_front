@@ -18,6 +18,8 @@ const STRATEGY_LABEL: Record<DexStrategyId, string> = {
 };
 
 const STATUS: Record<DexStatus, { label: string; tone: "long" | "short" | "warn" | "muted" }> = {
+  pending: { label: "Zona kutilmoqda", tone: "muted" },
+  expired: { label: "Bekor (zona kelmadi)", tone: "muted" },
   open: { label: "Ochiq", tone: "warn" },
   tp1: { label: "TP1 ✓ · BE", tone: "long" },
   tp2: { label: "TP2", tone: "long" },
@@ -70,7 +72,7 @@ function StatsRow({ name, s }: { name: string; s: DexStrategyStats }) {
 
 function SignalRow({ s }: { s: DexSignalRecord }) {
   const st = STATUS[s.status];
-  const live = s.resultPct ?? (s.lastPrice ? s.realizedPct + (s.status === "tp1" ? 0.5 : 1) * ((s.lastPrice - s.entry) / s.entry) * 100 : null);
+  const live = s.resultPct ?? (s.status !== "pending" && s.status !== "expired" && s.lastPrice ? s.realizedPct + (s.status === "tp1" ? 0.5 : 1) * ((s.lastPrice - s.entry) / s.entry) * 100 : null);
   const closed = s.resultPct !== null;
   return (
     <tr className="align-top hover:bg-muted/40">
@@ -79,8 +81,8 @@ function SignalRow({ s }: { s: DexSignalRecord }) {
           ${s.symbol}
           <ExternalLink className="size-3 text-muted-foreground" aria-hidden />
         </a>
-        <p className="max-w-[14rem] truncate text-xs text-muted-foreground" title={s.reasons.join(" · ")}>
-          {s.reasons.join(" · ")}
+        <p className="max-w-[16rem] truncate text-xs text-muted-foreground" title={[...(s.notes ?? []), ...s.reasons].join("\n")}>
+          {(s.notes?.length ? s.notes : s.reasons).join(" · ")}
         </p>
       </td>
       <td className="hidden px-3 py-2 text-xs whitespace-nowrap md:table-cell">{STRATEGY_LABEL[s.strategy]}</td>
@@ -88,14 +90,22 @@ function SignalRow({ s }: { s: DexSignalRecord }) {
         <Tag tone={st.tone}>{st.label}</Tag>
       </td>
       <td className="num hidden px-3 py-2 text-right sm:table-cell">
-        {tokenPrice(s.entry)}
-        <p className="text-xs text-muted-foreground">liq {usdShort(s.entryLiquidityUsd)}</p>
+        {s.status === "pending" && s.zoneLow !== null && s.zoneHigh !== null ? (
+          <span title="Kirish zonasi">
+            {tokenPrice(s.zoneLow)}–{tokenPrice(s.zoneHigh)}
+          </span>
+        ) : (
+          tokenPrice(s.entry)
+        )}
+        <p className="text-xs text-muted-foreground">
+          {s.entryMode === "zone" ? "zona" : "hozir"} · SL {s.riskPct ? `−${s.riskPct.toFixed(0)}%` : "—"} · liq {usdShort(s.entryLiquidityUsd)}
+        </p>
       </td>
       <td className="num hidden px-3 py-2 text-right lg:table-cell">{tokenPrice(s.lastPrice)}</td>
       <td className={cn("num px-3 py-2 text-right font-medium", live === null ? "" : tone(live))}>
         {live === null ? "—" : signed(live, 1)}
         {closed && s.resultR !== null && <p className="text-xs">{signed(s.resultR, 2, "R")}</p>}
-        {!closed && <p className="text-xs text-muted-foreground">jonli</p>}
+        {!closed && s.status !== "expired" && <p className="text-xs text-muted-foreground">{s.status === "pending" ? "kutilmoqda" : "jonli"}</p>}
       </td>
       <td className="num hidden px-3 py-2 text-right text-xs lg:table-cell">
         <span className="text-long">{signed(s.maxUpPct, 0)}</span> / <span className="text-short">{signed(s.maxDownPct, 0)}</span>
@@ -136,7 +146,7 @@ export function DexView() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">DEX · Solana</h1>
           <p className="text-sm text-muted-foreground">
-            DexScreener + GeckoTerminal skaneri · RugCheck filtri · har signal paper trade sifatida kuzatiladi
+            DexScreener + GeckoTerminal skaneri · RugCheck filtri · grafik tahlili (zona, swing low stop, oldingi cho&apos;qqi TP) · paper trade
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

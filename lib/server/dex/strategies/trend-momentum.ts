@@ -1,6 +1,7 @@
 /**
  * B. Trend Momentum — established pairs (> 24 h, deep liquidity):
  * the last closed 5m candle closes above the 4h high on ≥3x average volume.
+ * Detection only: the entry (often a retest of the broken 4h high) comes from analysis.ts.
  */
 import { DEX_CONFIG } from "../config";
 import type { Candle, DexPair, StrategyResult } from "../types";
@@ -16,7 +17,7 @@ export function trendPrefilter(p: DexPair, nowMs: number): { ok: true } | { ok: 
   return { ok: true };
 }
 
-export function evaluateTrendMomentum(p: DexPair, candles: Candle[]): StrategyResult {
+export function evaluateTrendMomentum(candles: Candle[]): StrategyResult {
   const c = DEX_CONFIG.trendMomentum;
   if (candles.length < c.breakoutLookback + 1) return { ok: false, reason: "shamlar yetarli emas" };
 
@@ -29,30 +30,17 @@ export function evaluateTrendMomentum(p: DexPair, candles: Candle[]): StrategyRe
   const volMult = avgVol > 0 ? last.v / avgVol : 0;
   if (volMult < c.minVolMultiple) return { ok: false, reason: "breakout hajmi past" };
 
-  const entry = p.priceUsd;
-  if (entry > last.c * (1 + c.maxChasePct / 100)) return { ok: false, reason: "narx breakoutdan uzoqlashgan" };
-
-  // Stop under the breakout candle, clamped to [minRiskPct, maxRiskPct] below entry.
-  const minStop = entry * (1 - c.maxRiskPct / 100);
-  const maxStop = entry * (1 - c.minRiskPct / 100);
-  const stopLoss = Math.min(Math.max(last.l, minStop), maxStop);
-  const risk = entry - stopLoss;
-
   return {
     ok: true,
-    setup: {
+    detection: {
       strategy: "trend_momentum",
-      entry,
-      stopLoss,
-      tp1: entry + c.tp1R * risk,
-      tp2: entry + c.tp2R * risk,
       timeStopH: c.timeStopH,
       maxTop10Pct: c.maxTop10Pct,
       score: volMult,
+      breakoutLevel: high4h,
       reasons: [
         `5m yopilish 4h cho'qqidan yuqori (+${(((last.c - high4h) / high4h) * 100).toFixed(1)}%)`,
         `Breakout hajmi ${volMult.toFixed(1)}x (1h o'rtacha)`,
-        `Stop breakout shami ostida (−${((risk / entry) * 100).toFixed(1)}%)`,
       ],
     },
   };
