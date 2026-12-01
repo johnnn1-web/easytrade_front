@@ -214,8 +214,12 @@ export const ENGINE_CONFIG = {
     },
 
     liquidity_sweep: {
-      enabled: true,
-      /** Silent since 2026-11-30: −128R / PF 0.68 on 40 coins × 180d in every TP variant. Still runs for stats. */
+      /**
+       * Off since 2026-12-01 (user request): live 28.11–01.12 = 30 trades, 21 SL (15 within 1h), −6R.
+       * Backtest was already −128R / PF 0.68 (40 coins × 180d). Can be switched back on from the website.
+       */
+      enabled: false,
+      /** Silent since 2026-11-30: −128R / PF 0.68 on 40 coins × 180d in every TP variant. */
       telegram: false,
       /** Equal highs/lows: ≥ `equalMinTouches` 1H swing points within `equalTolAtr` × ATR(1H). */
       equalMinTouches: 2,
@@ -626,9 +630,9 @@ export const ENGINE_CONFIG = {
   risk: {
     /**
      * Master switch. false = the risk manager is skipped entirely (signals go out as before).
-     * Off since 2026-12-01 at the user's request: it blocked ~half of the signals (exposure caps, loss-streak pause).
+     * Briefly off on 2026-12-01, back on the same day: its 49 blocked signals ran −23.4R in shadow (27 SL).
      */
-    enabled: false,
+    enabled: true,
     /** Default on/off per filter. The website's Risk page overrides these (stored in MongoDB). */
     filters: {
       btcKillSwitch: true,

@@ -349,7 +349,7 @@ If the risk layer throws, the engine **fails open** (signals still go out) and t
 
 | Key | Default | Meaning |
 |---|---|---|
-| `risk.enabled` | false | Master switch. false = risk manager skipped. Off since 2026-12-01 (user request). |
+| `risk.enabled` | true | Master switch. false = risk manager skipped. |
 | `risk.filters.*` | all true | Default on/off per filter. The website Risk page overrides them (stored in `RiskState`). |
 | `risk.btc.liveInterval` / `liveCandles` | 1m / 30 | BTC candles fetched every run for the kill-switch (backtest uses 5m). |
 | `risk.btc.windowMin` | 15 | Sharp-move window: close vs window high (drop) / window low (pump). |
