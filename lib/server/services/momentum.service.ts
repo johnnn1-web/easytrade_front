@@ -114,7 +114,7 @@ export async function runMomentumRebalance(now: number = Date.now()): Promise<{ 
   }
 
   if (!env.TELEGRAM_SIGNALS_ENABLED || !isTelegramConfigured()) return { rebalanced: true, sent: false };
-  const messageId = await sendTelegramMessage(buildMessage(basket, previous));
+  const messageId = await sendTelegramMessage(buildMessage(basket, previous), { topic: "futures" });
   await MomentumBasket.updateOne({ _id: doc._id }, { telegramMessageId: messageId });
   return { rebalanced: true, sent: true };
 }

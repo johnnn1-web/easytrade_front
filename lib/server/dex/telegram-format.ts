@@ -8,6 +8,7 @@ const STRATEGY_TITLE: Record<DexDetection["strategy"], string> = {
   trend_momentum: "TREND MOMENTUM",
   first_pullback: "FIRST PULLBACK",
   migration: "MIGRATION FLUSH",
+  accumulation: "ACCUMULATION BREAKOUT",
 };
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

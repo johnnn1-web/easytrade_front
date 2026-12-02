@@ -53,7 +53,7 @@ export async function getDexStats(days: number) {
     overall: summarize(rows),
     byStrategy,
     enabled: env.DEX_SIGNALS_ENABLED,
-    telegram: { enabled: env.DEX_TELEGRAM_ENABLED, configured: isTelegramConfigured() },
+    telegram: { enabled: env.DEX_TELEGRAM_ENABLED, configured: isTelegramConfigured({ chatId: env.DEX_TELEGRAM_CHAT_ID }) },
   };
 }
 

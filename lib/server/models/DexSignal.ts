@@ -19,7 +19,7 @@ const dexSignalSchema = new Schema(
     pairAddress: { type: String, required: true },
     dexId: { type: String, default: "" },
     url: { type: String, required: true },
-    strategy: { type: String, enum: ["new_launch", "trend_momentum", "first_pullback", "migration"], required: true, index: true },
+    strategy: { type: String, enum: ["new_launch", "trend_momentum", "first_pullback", "migration", "accumulation"], required: true, index: true },
     status: { type: String, enum: ["pending", "open", "tp1", "tp2", "trail", "sl", "be", "timeout", "rug", "expired"], default: "open", index: true },
     /** Highest price since TP1 — the runner's trailing stop hangs off it. */
     trailPeak: { type: Number, default: null },

@@ -1,6 +1,6 @@
-export type DexStrategyId = "new_launch" | "trend_momentum" | "first_pullback" | "migration";
+export type DexStrategyId = "new_launch" | "trend_momentum" | "first_pullback" | "migration" | "accumulation";
 
-export const DEX_STRATEGIES: DexStrategyId[] = ["new_launch", "trend_momentum", "first_pullback", "migration"];
+export const DEX_STRATEGIES: DexStrategyId[] = ["new_launch", "trend_momentum", "first_pullback", "migration", "accumulation"];
 
 /** pending = waiting for price to reach the entry zone. */
 export const DEX_ACTIVE_STATUSES = ["pending", "open", "tp1"] as const;

@@ -49,8 +49,24 @@ const envSchema = z.object({
   ENGINE_TELEGRAM_ENABLED: boolFromEnv(true),
   /** DEX scanner (Solana, `lib/server/dex`): /api/dex/run does nothing when false. */
   DEX_SIGNALS_ENABLED: boolFromEnv(true),
-  /** DEX scanner → Telegram (same chat as the engine). "false" = paper trades on /dex only. */
+  /** DEX scanner → Telegram. "false" = paper trades on /dex only. */
   DEX_TELEGRAM_ENABLED: boolFromEnv(true),
+  /**
+   * Separate chat for DEX signals (channel "@name" or numeric id like -100…). Empty = TELEGRAM_CHANNEL_ID.
+   * The bot must be an admin there (channel) or a member allowed to post (group).
+   */
+  DEX_TELEGRAM_CHAT_ID: z.string().optional(),
+  /** Topic (forum thread) id inside a group with topics, e.g. a "DEX" topic. Empty = no topic. */
+  DEX_TELEGRAM_THREAD_ID: z.coerce.number().int().positive().optional(),
+  /**
+   * TELEGRAM_CHANNEL_ID is a group with Topics: every message goes into its topic (📈 Futures / 💰 Spot / 🟣 DEX).
+   * The bot creates missing topics itself (admin + "Manage topics"); POST /api/telegram/topics sets them up at once.
+   */
+  TELEGRAM_TOPICS_ENABLED: boolFromEnv(false),
+  /** Optional fixed topic ids (otherwise the bot's own, stored in Mongo). */
+  TELEGRAM_TOPIC_FUTURES_ID: z.coerce.number().int().positive().optional(),
+  TELEGRAM_TOPIC_SPOT_ID: z.coerce.number().int().positive().optional(),
+  TELEGRAM_TOPIC_DEX_ID: z.coerce.number().int().positive().optional(),
   /** /api/signals/run ni himoyalaydi: `Authorization: Bearer <CRON_SECRET>`. */
   CRON_SECRET: z.string().min(16).optional(),
   /** true bo'lsa yangi foydalanuvchilar ro'yxatdan o'ta oladi (default: faqat birinchisi). */

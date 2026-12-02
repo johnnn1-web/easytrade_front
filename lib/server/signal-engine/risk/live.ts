@@ -159,8 +159,8 @@ export async function runRiskLive(
   if (telegram) {
     for (const n of notices) {
       try {
-        if (n.kind === "broadcast") await sendTelegramMessage(n.text);
-        else if (n.telegramMessageId) await sendTelegramMessage(n.text, { replyTo: n.telegramMessageId });
+        if (n.kind === "broadcast") await sendTelegramMessage(n.text, { topic: "futures" });
+        else if (n.telegramMessageId) await sendTelegramMessage(n.text, { replyTo: n.telegramMessageId, topic: "futures" });
         else continue;
         sentNotices += 1;
       } catch (error) {

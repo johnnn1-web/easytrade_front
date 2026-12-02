@@ -174,11 +174,11 @@ async function sendSignal(group: Decision["group"], replyTo: number | null | und
   let messageId: number;
   try {
     image = await buildEngineSignalChart(group);
-    messageId = await sendTelegramPhoto(image, split ? formatEntryCore(group) : text, { replyTo });
-    if (split) await sendTelegramMessage(formatEntryWhy(group), { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
+    messageId = await sendTelegramPhoto(image, split ? formatEntryCore(group) : text, { replyTo, topic: "futures" });
+    if (split) await sendTelegramMessage(formatEntryWhy(group), { replyTo: messageId, topic: "futures" }).catch((e: unknown) => console.error("why reply:", e));
   } catch (error) {
     console.error(`Engine chart ${group.symbol}:`, error instanceof Error ? error.message : error);
-    messageId = await sendTelegramMessage(text, { replyTo });
+    messageId = await sendTelegramMessage(text, { replyTo, topic: "futures" });
   }
   return messageId;
 }
@@ -201,7 +201,7 @@ async function persistDecisions(decisions: Decision[], created: Map<Decision, Bo
           { new: true },
         );
         if (doc?.telegramMessageId && telegram) {
-          await sendTelegramMessage(formatUpgrade(d.group, added), { replyTo: doc.telegramMessageId });
+          await sendTelegramMessage(formatUpgrade(d.group, added), { replyTo: doc.telegramMessageId, topic: "futures" });
         } else if (doc && !doc.telegramMessageId && telegram && !isSilentGroup(cfg, d.group.strategies)) {
           // A silent group just got a Telegram strategy → first message for it, with the levels being tracked.
           const tracked = { entryZoneLow: doc.entryZoneLow, entryZoneHigh: doc.entryZoneHigh, stopLoss: doc.stopLoss, tp1: doc.tp1, tp2: doc.tp2 };
@@ -251,7 +251,7 @@ async function markReplaced(d: Decision, entry: BookEntry, telegram: boolean): P
     const g = d.group;
     await sendTelegramMessage(
       `🔁 <b>Replaced by better setup</b> — ${g.direction === "long" ? "LONG" : "SHORT"} ${g.symbol} (Grade ${g.grade}: ${strategyList(g.strategies)})\nThis signal is cancelled (was not filled).`,
-      { replyTo: old.telegramMessageId },
+      { replyTo: old.telegramMessageId, topic: "futures" },
     );
   }
 }
@@ -397,7 +397,7 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
       if (telegram && doc.telegramMessageId) {
         for (const event of events) {
           const text = formatUpdate(event, { symbol: doc.symbol, direction: doc.direction, plan, state, tp1ClosePct: cfg.lifecycle.tp1ClosePct });
-          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId });
+          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId, topic: "futures" });
         }
       }
     } catch (error) {

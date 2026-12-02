@@ -1,6 +1,6 @@
 import { apiFetch } from "./client";
 
-export type DexStrategyId = "new_launch" | "trend_momentum" | "first_pullback" | "migration";
+export type DexStrategyId = "new_launch" | "trend_momentum" | "first_pullback" | "migration" | "accumulation";
 export type DexStatus = "pending" | "open" | "tp1" | "tp2" | "trail" | "sl" | "be" | "timeout" | "rug" | "expired";
 
 export interface DexStrategyStats {

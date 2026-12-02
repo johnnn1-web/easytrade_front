@@ -33,12 +33,17 @@ export function parseGraduates(rows: unknown): Graduate[] {
     .map((c) => ({ mint: c.mint!, symbol: c.symbol ?? "?", pool: c.pump_swap_pool!, createdAt: c.created_timestamp ?? 0, creator: c.creator ?? null }));
 }
 
-export async function getRecentGraduates(): Promise<Graduate[]> {
+async function graduatesPage(offset: number, limit: number): Promise<Graduate[]> {
   const rows = await getJson<unknown>(
     `${BASE}/coins`,
-    { offset: 0, limit: DEX_CONFIG.migration.fetchLimit, sort: "created_timestamp", order: "DESC", complete: "true", includeNsfw: "false" },
+    { offset, limit, sort: "created_timestamp", order: "DESC", complete: "true", includeNsfw: "false" },
     10_000,
     { "User-Agent": "Mozilla/5.0" },
   );
   return parseGraduates(rows);
 }
+
+export const getRecentGraduates = () => graduatesPage(0, DEX_CONFIG.migration.fetchLimit);
+
+/** Older graduates (past the migration window) — survivors that may be basing (accumulation discovery). */
+export const getOlderGraduates = () => graduatesPage(DEX_CONFIG.accumulation.pfOlderOffset, DEX_CONFIG.accumulation.pfOlderLimit);

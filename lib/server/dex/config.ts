@@ -113,6 +113,66 @@ export const DEX_CONFIG = {
   },
 
   /**
+   * E. Accumulation breakout ("yig'ilish → pump") — what DEX traders call loading before the move.
+   * Stage 1 (watch): an older coin trades sideways for hours while buyers outnumber sellers (absorption),
+   *   liquidity holds and RugCheck is clean → saved to the `DexWatch` list (Mongo, survives cold starts).
+   * Stage 2 (trigger): every cycle the list is re-priced from DexScreener (cheap). When price leaves the
+   *   range it built while watched, on a 5m volume spike with buyers in control, the 5m candles confirm the
+   *   base (tight range, breakout close above it on volume) → signal. Entry/stop/targets from analysis.ts
+   *   with the base high as the retest support. Holder growth since the watch started is reported.
+   * Starting values — check /dex results after 1–2 weeks before tightening or loosening.
+   */
+  accumulation: {
+    /** Stage 1 — DexScreener prefilter for a new watch entry. ≥ 3h so the chart is read on 5m candles. */
+    minAgeH: 3,
+    maxAgeH: 24 * 14,
+    minLiquidityUsd: 20_000,
+    minMarketCap: 50_000,
+    maxMarketCap: 20_000_000,
+    /** Sideways: |h6| and |h1| price change at most this (%). */
+    maxAbsChange6hPct: 25,
+    maxAbsChange1hPct: 10,
+    /** Absorption: h6 buys / sells at least this while price is flat. */
+    minBuySell6h: 1.1,
+    /** Alive: at least this many trades in 6h. */
+    minTxns6h: 150,
+    /** New watch entries per cycle (each costs one RugCheck call). */
+    maxAddsPerCycle: 2,
+    /** Watch list cap; the oldest entries are dropped first. */
+    maxWatch: 60,
+    /** Drop a watch entry after this many hours without a trigger. */
+    maxWatchH: 48,
+    /** Stage 2 — trigger (DexScreener data). Watched at least this long, so the range is real. */
+    minWatchMin: 60,
+    /** Range built from the per-cycle price observations: (high − low) / low at most this (%). */
+    maxRangePct: 35,
+    /** Share of observations where h1 buys > h1 sells (buyers kept absorbing). */
+    minBuyObsShare: 0.55,
+    /** Liquidity now ≥ this × liquidity when added (not draining). */
+    minLiqKeep: 0.85,
+    /** Price must close at least this % above the range high. */
+    breakoutPct: 1,
+    /** 5m volume ≥ this × the average 5m volume of the last hour. */
+    minVolSpike: 2.5,
+    minBuySellRatio5m: 1.4,
+    /** Price below the range low by this % → the base broke down → drop. */
+    breakdownPct: 3,
+    /** Stage 2 — candle confirmation (5m). Base = candles since the watch started (before the breakout candle). */
+    minBaseCandles: 12,
+    maxBaseRangePct: 40,
+    /** Breakout candle volume ≥ this × the base average 5m volume. */
+    minBreakoutVolMult: 2.5,
+    maxOhlcvPerCycle: 2,
+    /** Holders may not shrink while watched (RugCheck count, % change). */
+    minHolderGrowthPct: 0,
+    /** Older pump.fun graduates (survivors, often basing) as an extra discovery source. */
+    pfOlderOffset: 50,
+    pfOlderLimit: 100,
+    timeStopH: 12,
+    maxTop10Pct: 35,
+  },
+
+  /**
    * Organic-flow filter (all strategies, before RugCheck). Proxies for wash trading / bot dust,
    * since DexScreener does not expose unique makers. Loose on purpose; check rejections before tightening.
    */
@@ -156,9 +216,10 @@ export const DEX_CONFIG = {
       trend_momentum: { minPct: 4, maxPct: 15 },
       first_pullback: { minPct: 8, maxPct: 30 },
       migration: { minPct: 10, maxPct: 35 },
+      accumulation: { minPct: 8, maxPct: 30 },
     },
     /** Minutes a zone order waits for the pullback. */
-    zoneValidMin: { new_launch: 45, trend_momentum: 120, first_pullback: 45, migration: 20 },
+    zoneValidMin: { new_launch: 45, trend_momentum: 120, first_pullback: 45, migration: 20, accumulation: 60 },
     /** GeckoTerminal requests per cycle for all strategies (bursts get 429). */
     gtBudgetPerCycle: 5,
   },
@@ -185,7 +246,7 @@ export const DEX_CONFIG = {
      * "Take initials, ride the runner": after TP1 the rest trails the peak by this % (never below entry).
      * Above TP2 the trail tightens to half. Memecoin upside is fat-tailed, so there is no fixed TP2 exit.
      */
-    trailPct: { new_launch: 25, first_pullback: 25, trend_momentum: 15, migration: 25 },
+    trailPct: { new_launch: 25, first_pullback: 25, trend_momentum: 15, migration: 25, accumulation: 25 },
   },
 
   limits: {

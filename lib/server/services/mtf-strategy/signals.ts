@@ -5,7 +5,7 @@ import { CHART_COLORS, renderSignalChart } from "../chart-image.service";
 import { runPool } from "../fq-scanner.service";
 import { SMC_SYMBOLS } from "../smc.service";
 import { resolvePending } from "../smc/engine";
-import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../telegram.service";
+import { isTelegramConfigured, marketTopic, sendTelegramMessage, sendTelegramPhoto } from "../telegram.service";
 import type { Candle, MarketType } from "../../types/index";
 import { MTF_CONFIG, evaluateMtf, type MtfResult } from "./engine";
 
@@ -139,10 +139,10 @@ async function sendMtfSignal(r: MtfResult, c5m: Candle[]): Promise<number> {
       position: { entry: r.entry!, stopLoss: r.stop_loss!, target: r.tp2!, targetLabel: "TP2" },
       formatPrice: fmt,
     });
-    return await sendTelegramPhoto(chart, text);
+    return await sendTelegramPhoto(chart, text, { topic: marketTopic(env.TELEGRAM_SIGNAL_MARKET) });
   } catch (error) {
     console.error(`${MTF_LABEL} grafigi ${r.symbol}:`, error instanceof Error ? error.message : error);
-    return sendTelegramMessage(text);
+    return sendTelegramMessage(text, { topic: marketTopic(env.TELEGRAM_SIGNAL_MARKET) });
   }
 }
 
@@ -247,7 +247,7 @@ export async function updatePendingMtf(errors: string[]): Promise<number> {
       const head = `<i>${doc.side === "long" ? "LONG" : "SHORT"} · ${pair(doc.symbol)} · ${MTF_LABEL}</i>`;
       const notify = async (text: string) => {
         if (doc.telegramMessageId && telegramActive()) {
-          await sendTelegramMessage(`${text}\n${head}`, { replyTo: doc.telegramMessageId });
+          await sendTelegramMessage(`${text}\n${head}`, { replyTo: doc.telegramMessageId, topic: marketTopic(doc.marketType) });
         }
       };
 

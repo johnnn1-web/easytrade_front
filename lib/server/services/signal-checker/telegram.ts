@@ -110,10 +110,10 @@ async function sendCheckerSignal(check: SignalCheckResponse, candles: Candle[]):
       position: { entry: r.entry!, stopLoss: r.stop_loss!, target: r.tp2!, targetLabel: "TP2" },
       formatPrice: fmt,
     });
-    return await sendTelegramPhoto(chart, text);
+    return await sendTelegramPhoto(chart, text, { topic: "futures" });
   } catch (error) {
     console.error(`SMC 5M grafigi ${r.symbol}:`, error instanceof Error ? error.message : error);
-    return sendTelegramMessage(text);
+    return sendTelegramMessage(text, { topic: "futures" });
   }
 }
 

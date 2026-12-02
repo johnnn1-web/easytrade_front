@@ -4,6 +4,7 @@
  * 1. Lifecycle: re-price active paper trades by their pair (zone fills, TP/SL/BE/time/rug), reply on Telegram.
  * 2. Discovery: DexScreener + GeckoTerminal → unique mints, minus active and cooled-down ones.
  * 3. Detection: strategy A on pair data; strategy B pre-filter → 5m candles → 4h breakout.
+ *    E (accumulation): re-price the Mongo watch list → trigger → 5m candle check; then add new basing coins.
  * 4. Best detections → RugCheck → chart analysis (entry zone, structural stop, targets) → save + Telegram (chart + text).
  *
  * GeckoTerminal is the bottleneck (bursts get 429): one shared budget per cycle, sequential, cached per candle.
@@ -11,6 +12,7 @@
  */
 import { env } from "../config/env";
 import { DexSignal } from "../models/DexSignal";
+import { DexWatch } from "../models/DexWatch";
 import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
 import { mapLimit } from "../signal-engine/data/live";
 import { RateLimitError } from "../signal-engine/providers/runtime";
@@ -21,7 +23,8 @@ import { advanceTrade, riskPct, type LiveTrade } from "./lifecycle";
 import { getBestPairs, getPairsByAddress } from "./providers/dexscreener";
 import { getOhlcvCached, peekOhlcvCache } from "./providers/geckoterminal";
 import { getSafety } from "./providers/rugcheck";
-import { getRecentGraduates } from "./providers/pumpfun";
+import { getOlderGraduates, getRecentGraduates } from "./providers/pumpfun";
+import { evaluateAccumulation, newWatch, observe, watchPrefilter, type WatchState } from "./strategies/accumulation";
 import { evaluateFirstPullback, pullbackPrefilter } from "./strategies/first-pullback";
 import { flowCheck } from "./strategies/flow";
 import { evaluateMigrationFlush, migrationPrefilter } from "./strategies/migration";
@@ -46,7 +49,7 @@ export interface DexPreview {
 export interface DexRunResult {
   dryRun: boolean;
   tookMs: number;
-  sources: Discovery["sources"] & { pf_graduates?: number | string };
+  sources: Discovery["sources"] & { pf_graduates?: number | string; pf_older?: number | string };
   candidates: number;
   pairs: number;
   ohlcvFetched: number;
@@ -58,6 +61,8 @@ export interface DexRunResult {
   active: number;
   updated: number;
   closed: number;
+  /** Accumulation watch list: size after the cycle, added / dropped / triggered this cycle. */
+  watch: { size: number; added: number; dropped: number; triggered: number };
   /** Why pairs were skipped: reason → count. */
   rejections: Record<string, number>;
   preview: DexPreview[];
@@ -66,7 +71,9 @@ export interface DexRunResult {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const telegramOn = () => env.DEX_TELEGRAM_ENABLED && isTelegramConfigured();
+/** DEX chat: DEX_TELEGRAM_CHAT_ID (+ optional thread), else the main group's 🟣 DEX topic (when topics are enabled). */
+const dexTarget = () => ({ chatId: env.DEX_TELEGRAM_CHAT_ID || null, threadId: env.DEX_TELEGRAM_THREAD_ID ?? null, topic: "dex" as const });
+const telegramOn = () => env.DEX_TELEGRAM_ENABLED && isTelegramConfigured(dexTarget());
 
 const ACTIVE = new Set<string>(DEX_ACTIVE_STATUSES);
 
@@ -131,7 +138,7 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
       for (const ev of u.events) {
         const isLast = ev === u.events[u.events.length - 1];
         const text = formatDexUpdate(sig.symbol, ev, eventPrice(ev), isLast ? u : { resultPct: null, resultR: null });
-        await sendTelegramMessage(text, { replyTo: sig.telegramMessageId }).catch((e) => result.errors.push(`tg update ${sig.symbol}: ${String(e)}`));
+        await sendTelegramMessage(text, { replyTo: sig.telegramMessageId, ...dexTarget() }).catch((e) => result.errors.push(`tg update ${sig.symbol}: ${String(e)}`));
       }
     }
   }
@@ -172,6 +179,150 @@ function gtClient(result: DexRunResult) {
   };
 }
 
+async function loadWatches(result: DexRunResult): Promise<WatchState[]> {
+  try {
+    const rows = await DexWatch.find({}).sort({ addedAt: 1 }).lean();
+    return rows.map((r) => ({
+      mint: r.mint,
+      pairAddress: r.pairAddress,
+      symbol: r.symbol,
+      url: r.url ?? "",
+      addedAt: r.addedAt,
+      lastSeenAt: r.lastSeenAt,
+      priceAtAdd: r.priceAtAdd,
+      rangeHigh: r.rangeHigh,
+      rangeLow: r.rangeLow,
+      obs: r.obs ?? 1,
+      buyObs: r.buyObs ?? 0,
+      liqAtAdd: r.liqAtAdd,
+      liqLast: r.liqLast,
+      mcAtAdd: r.mcAtAdd ?? 0,
+      holdersAtAdd: r.holdersAtAdd ?? null,
+    }));
+  } catch (e) {
+    result.errors.push(`watch load: ${String(e)}`);
+    return [];
+  }
+}
+
+type Found = { pair: DexPair; det: DexDetection; chart?: { candles: Candle[]; intervalMin: 1 | 5 } };
+
+/**
+ * Strategy E. Watch entries are re-priced from DexScreener (cheap; pairs already fetched this cycle are reused),
+ * updated or dropped in Mongo, and triggers are confirmed on 5m candles (shared GeckoTerminal budget).
+ * New entries: basing coins from this cycle's pairs that pass the prefilter, the flow check and RugCheck.
+ */
+async function accumulationStep(args: {
+  result: DexRunResult;
+  watches: WatchState[];
+  known: DexPair[];
+  blocked: Set<string>;
+  nowMs: number;
+  dryRun: boolean;
+  candlesFor: ReturnType<typeof gtClient>;
+}): Promise<Found[]> {
+  const { result, watches, known, blocked, nowMs, dryRun, candlesFor } = args;
+  const c = DEX_CONFIG.accumulation;
+  const found: Found[] = [];
+  const byAddress = new Map(known.map((p) => [p.pairAddress, p]));
+
+  // ── re-price the watch list ──
+  if (watches.length) {
+    const missing = watches.map((w) => w.pairAddress).filter((a) => !byAddress.has(a));
+    if (missing.length) {
+      try {
+        for (const [a, p] of await getPairsByAddress(missing)) byAddress.set(a, p);
+      } catch (e) {
+        result.errors.push(`watch pairs: ${String(e)}`);
+      }
+    }
+    // A coin signalled recently (any strategy) is not re-triggered during the cooldown.
+    const since = new Date(nowMs - DEX_CONFIG.limits.cooldownH * 3_600_000);
+    const recent = new Set<string>(await DexSignal.distinct("mint", { mint: { $in: watches.map((w) => w.mint) }, createdAt: { $gte: since } }).catch(() => []));
+    const triggered: { w: WatchState; pair: DexPair }[] = [];
+    const drops: string[] = [];
+    const updates: WatchState[] = [];
+    for (const w of watches) {
+      const pair = byAddress.get(w.pairAddress);
+      if (!pair) {
+        if (nowMs - w.lastSeenAt > 2 * 3_600_000) drops.push(w.mint);
+        continue;
+      }
+      const o = observe(w, pair, nowMs);
+      if (o.drop) {
+        drops.push(w.mint);
+        reject(result, "accumulation", `kuzatuvdan chiqdi: ${o.drop}`);
+        continue;
+      }
+      updates.push(o.state);
+      if (o.trigger.ok && !blocked.has(w.mint) && !recent.has(w.mint)) triggered.push({ w: o.state, pair });
+    }
+    if (drops.length) await DexWatch.deleteMany({ mint: { $in: drops } }).catch((e) => result.errors.push(`watch drop: ${String(e)}`));
+    if (updates.length) {
+      await DexWatch.bulkWrite(updates.map((u) => ({ updateOne: { filter: { mint: u.mint }, update: { $set: u } } }))).catch((e) =>
+        result.errors.push(`watch save: ${String(e)}`),
+      );
+    }
+    result.watch.dropped = drops.length;
+    result.watch.triggered = triggered.length;
+
+    // ── confirm triggers on candles (strongest volume spike first) ──
+    triggered.sort((a, b) => b.pair.volume.m5 / Math.max(b.pair.volume.h1, 1) - a.pair.volume.m5 / Math.max(a.pair.volume.h1, 1));
+    if (triggered.length > c.maxOhlcvPerCycle) reject(result, "accumulation", "OHLCV limiti (navbat)");
+    for (const { w, pair } of triggered.slice(0, c.maxOhlcvPerCycle)) {
+      const candles = await candlesFor(pair.pairAddress, 5, nowMs);
+      if (typeof candles === "string") {
+        reject(result, "accumulation", candles === "limit" ? "OHLCV limiti (429)" : "OHLCV xato");
+        continue;
+      }
+      const safety = await getSafety(pair.mint, c.maxTop10Pct).catch(() => null);
+      const r = evaluateAccumulation(w, pair, candles, nowMs, safety?.holders ?? null);
+      if (!r.ok) {
+        reject(result, "accumulation", r.reason);
+        // Not confirmed: absorb this price into the range, so the next trigger needs a new, higher break.
+        await DexWatch.updateOne({ mint: w.mint }, { $max: { rangeHigh: pair.priceUsd } }).catch(() => undefined);
+        continue;
+      }
+      found.push({ pair, det: r.detection, chart: { candles, intervalMin: 5 } });
+      // Signalled (or about to be judged by safety/analysis): leave the list either way — the cooldown covers re-entry.
+      await DexWatch.deleteOne({ mint: w.mint }).catch(() => undefined);
+    }
+  }
+
+  // ── add new basing coins ──
+  const watched = new Set(watches.map((w) => w.mint));
+  const candidates: DexPair[] = [];
+  for (const p of known) {
+    if (watched.has(p.mint) || blocked.has(p.mint)) continue;
+    if (!flowCheck(p, nowMs).ok) continue;
+    const pre = watchPrefilter(p, nowMs);
+    if (pre.ok) candidates.push(p);
+    else reject(result, "accumulation", pre.reason);
+  }
+  const room = Math.max(0, c.maxWatch - (watches.length - result.watch.dropped));
+  const ratio6h = (p: DexPair) => p.txns.h6.buys / Math.max(p.txns.h6.sells, 1);
+  candidates.sort((a, b) => ratio6h(b) - ratio6h(a));
+  for (const p of candidates.slice(0, Math.min(c.maxAddsPerCycle, room))) {
+    if (dryRun) {
+      result.watch.added++;
+      continue;
+    }
+    const safety = await getSafety(p.mint, c.maxTop10Pct).catch(() => null);
+    if (!safety || !safety.ok) {
+      reject(result, "accumulation", safety ? `kuzatuvga olinmadi: ${safety.failReasons[0] ?? "xavfsizlik"}` : "kuzatuvga olinmadi: RugCheck javob bermadi");
+      continue;
+    }
+    try {
+      await DexWatch.updateOne({ mint: p.mint }, { $setOnInsert: newWatch(p, nowMs, safety.holders) }, { upsert: true });
+      result.watch.added++;
+    } catch (e) {
+      result.errors.push(`watch add ${p.symbol}: ${String(e)}`);
+    }
+  }
+  result.watch.size = watches.length - result.watch.dropped - found.length + result.watch.added;
+  return found;
+}
+
 export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexRunResult> {
   const dryRun = Boolean(opts.dryRun);
   const t0 = Date.now();
@@ -179,7 +330,8 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   const cfg = DEX_CONFIG;
   const result: DexRunResult = {
     dryRun, tookMs: 0, sources: {} as Discovery["sources"], candidates: 0, pairs: 0, ohlcvFetched: 0, setups: 0,
-    safetyChecked: 0, safetyFailed: 0, sent: 0, sentSymbols: [], active: 0, updated: 0, closed: 0, rejections: {}, preview: [], errors: [],
+    safetyChecked: 0, safetyFailed: 0, sent: 0, sentSymbols: [], active: 0, updated: 0, closed: 0,
+    watch: { size: 0, added: 0, dropped: 0, triggered: 0 }, rejections: {}, preview: [], errors: [],
   };
   const candlesFor = gtClient(result);
 
@@ -195,12 +347,19 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   result.active = activeMints.length;
 
   // 2. Discovery (DexScreener/GeckoTerminal lists + pump.fun graduates) minus active / cooled-down mints
-  const [discovery, graduates] = await Promise.all([
+  const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const [discovery, graduates, older] = await Promise.all([
     discoverMints(),
-    getRecentGraduates().catch((e: unknown) => (e instanceof Error ? e.message : String(e))),
+    getRecentGraduates().catch(errText),
+    getOlderGraduates().catch(errText),
   ]);
-  result.sources = { ...discovery.sources, pf_graduates: typeof graduates === "string" ? graduates : graduates.length };
+  result.sources = {
+    ...discovery.sources,
+    pf_graduates: typeof graduates === "string" ? graduates : graduates.length,
+    pf_older: typeof older === "string" ? older : older.length,
+  };
   const grads = typeof graduates === "string" ? [] : graduates;
+  const olderGrads = typeof older === "string" ? [] : older;
   const blocked = new Set(activeMints);
   if (!dryRun) {
     const since = new Date(t0 - cfg.limits.cooldownH * 3_600_000);
@@ -210,17 +369,22 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   }
   const mints = discovery.mints.filter((m) => !blocked.has(m));
   const gradPools = grads.filter((g) => !blocked.has(g.mint)).map((g) => g.pool);
-  result.candidates = mints.length + gradPools.length;
-  if (!result.candidates) return { ...result, tookMs: Date.now() - t0 };
+  const recentGradMints = new Set(grads.map((g) => g.mint));
+  const olderPools = olderGrads.filter((g) => !blocked.has(g.mint) && !recentGradMints.has(g.mint)).map((g) => g.pool);
+  // The watch list lives in Mongo; a dry run neither reads nor writes it.
+  const watches: WatchState[] = dryRun ? [] : await loadWatches(result);
+  result.candidates = mints.length + gradPools.length + olderPools.length;
+  if (!result.candidates && !watches.length) return { ...result, tookMs: Date.now() - t0 };
 
   // 3. Detection
-  const [pairs, gradPairs] = await Promise.all([
+  const [pairs, gradPairs, olderPairs] = await Promise.all([
     mints.length ? getBestPairs(mints) : Promise.resolve(new Map<string, DexPair>()),
     gradPools.length ? getPairsByAddress(gradPools) : Promise.resolve(new Map<string, DexPair>()),
+    olderPools.length ? getPairsByAddress(olderPools) : Promise.resolve(new Map<string, DexPair>()),
   ]);
-  result.pairs = pairs.size + gradPairs.size;
+  result.pairs = pairs.size + gradPairs.size + olderPairs.size;
   /** `chart` = candles a strategy already fetched, reused by the chart analysis when the interval matches. */
-  const found: { pair: DexPair; det: DexDetection; chart?: { candles: Candle[]; intervalMin: 1 | 5 } }[] = [];
+  const found: Found[] = [];
   const trendQueue: DexPair[] = [];
   const pullbackQueue: DexPair[] = [];
   const chartInterval = (p: DexPair): 1 | 5 =>
@@ -253,6 +417,18 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
     if (r.ok) found.push({ pair, det: r.detection, chart: { candles, intervalMin: 1 } });
     else reject(result, "migration", r.reason);
   }
+
+  // 3b. Accumulation (E): re-price the watch list, confirm triggers on 5m candles, add new basing coins.
+  const accumulation = await accumulationStep({
+    result,
+    watches,
+    known: [...pairs.values(), ...olderPairs.values()],
+    blocked,
+    nowMs: t0,
+    dryRun,
+    candlesFor,
+  });
+  found.push(...accumulation);
 
   for (const pair of pairs.values()) {
     if (migrationOwned.has(pair.mint)) continue;
@@ -413,11 +589,14 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
           try {
             const png = buildDexSignalChart(pair, det, plan, candles);
             // Photo captions are capped at 1024 chars; longer texts go as a reply to the chart.
-            messageId = text.length <= 1024 ? await sendTelegramPhoto(png, text) : await sendTelegramPhoto(png, `🟣 <b>DEX · $${pair.symbol}</b>`);
-            if (text.length > 1024) await sendTelegramMessage(text, { replyTo: messageId });
+            messageId =
+              text.length <= 1024
+                ? await sendTelegramPhoto(png, text, dexTarget())
+                : await sendTelegramPhoto(png, `🟣 <b>DEX · $${pair.symbol}</b>`, dexTarget());
+            if (text.length > 1024) await sendTelegramMessage(text, { replyTo: messageId, ...dexTarget() });
           } catch (chartError) {
             result.errors.push(`chart ${pair.symbol}: ${String(chartError)}`);
-            messageId = await sendTelegramMessage(text);
+            messageId = await sendTelegramMessage(text, dexTarget());
           }
           doc.telegramMessageId = messageId;
           await doc.save();

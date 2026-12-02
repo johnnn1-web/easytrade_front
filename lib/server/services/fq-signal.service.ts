@@ -12,7 +12,7 @@ import { mtfAllows } from "./signal-quality.service";
 import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
 import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS, runCheckerSignals } from "./signal-checker/telegram";
 import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, runMtfSignals, updatePendingMtf } from "./mtf-strategy/signals";
-import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
+import { isTelegramConfigured, marketTopic, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
 import type {
   FqScanCoin,
   SignalRecord,
@@ -141,6 +141,9 @@ export async function buildSwingSignalChart(coin: FqScanCoin): Promise<Buffer> {
   });
 }
 
+/** FQ pipeline scans TELEGRAM_SIGNAL_MARKET → its Telegram topic (spot / futures). */
+const fqTopic = () => marketTopic(env.TELEGRAM_SIGNAL_MARKET);
+
 /** Rasm + matn; rasm chizish yoki sendPhoto xato bersa — oddiy matn (signal yo'qolmaydi). */
 async function sendWithChart(symbol: string, text: string, chart: () => Promise<Buffer>, why: string | null = null): Promise<number> {
   const full = why ? `${text}\n\n${why}` : text;
@@ -150,11 +153,11 @@ async function sendWithChart(symbol: string, text: string, chart: () => Promise<
   let messageId: number;
   try {
     image = await chart();
-    messageId = await sendTelegramPhoto(image, split ? text : full);
-    if (split) await sendTelegramMessage(why!, { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
+    messageId = await sendTelegramPhoto(image, split ? text : full, { topic: fqTopic() });
+    if (split) await sendTelegramMessage(why!, { replyTo: messageId, topic: fqTopic() }).catch((e: unknown) => console.error("why reply:", e));
   } catch (error) {
     console.error(`Signal grafigi ${symbol}:`, error instanceof Error ? error.message : error);
-    messageId = await sendTelegramMessage(full);
+    messageId = await sendTelegramMessage(full, { topic: fqTopic() });
   }
   return messageId;
 }
@@ -254,7 +257,7 @@ async function updateOpenSignals(errors: string[]): Promise<number> {
             : [outcome.status];
         for (const status of statuses) {
           const text = buildStatusMessage(doc, status, outcome.resultR);
-          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId });
+          if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId, topic: marketTopic(doc.marketType) });
         }
       }
     } catch (error) {

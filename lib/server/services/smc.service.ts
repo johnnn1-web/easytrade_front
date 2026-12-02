@@ -6,7 +6,7 @@ import { runPool } from "./fq-scanner.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows, smcModelPasses, smcSignalProbability } from "./signal-quality.service";
 import { SMC_CONFIG, computeSmcSeries, htfDirection, resolvePending, smcSetupAt, type SmcSetup } from "./smc/engine";
-import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
+import { isTelegramConfigured, marketTopic, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
 import type { Candle, MarketType } from "../types/index";
 
 export const SMC_INTERVAL = "4h";
@@ -115,14 +115,14 @@ async function sendSetup(
     // Caption ≤ 1024: sig'masa "Nega kirildi" reply bo'lib keladi (grafik yo'qolmaydi).
     const why = smcWhy(setup);
     if (visibleLength(text) > 1024) {
-      messageId = await sendTelegramPhoto(chart, text.replace(`${why}\n\n`, ""));
-      await sendTelegramMessage(why, { replyTo: messageId }).catch((e: unknown) => console.error("why reply:", e));
+      messageId = await sendTelegramPhoto(chart, text.replace(`${why}\n\n`, ""), { topic: marketTopic(env.TELEGRAM_SIGNAL_MARKET) });
+      await sendTelegramMessage(why, { replyTo: messageId, topic: marketTopic(env.TELEGRAM_SIGNAL_MARKET) }).catch((e: unknown) => console.error("why reply:", e));
     } else {
-      messageId = await sendTelegramPhoto(chart, text);
+      messageId = await sendTelegramPhoto(chart, text, { topic: marketTopic(env.TELEGRAM_SIGNAL_MARKET) });
     }
   } catch (error) {
     console.error(`SMC grafigi ${symbol}:`, error instanceof Error ? error.message : error);
-    messageId = await sendTelegramMessage(text);
+    messageId = await sendTelegramMessage(text, { topic: marketTopic(env.TELEGRAM_SIGNAL_MARKET) });
   }
   return messageId;
 }
@@ -202,6 +202,7 @@ export async function runSmcSignals(
       if (old.telegramMessageId && telegramActive()) {
         await sendTelegramMessage(`❌ <b>Order bekor</b> — yangi setup chiqdi, order almashtirildi\n<i>${pair(symbol)} · SMC 4H</i>`, {
           replyTo: old.telegramMessageId,
+          topic: marketTopic(old.marketType),
         }).catch(() => undefined);
       }
     }
@@ -237,7 +238,7 @@ export async function updatePendingSmc(errors: string[]): Promise<number> {
       const head = `<i>${doc.side === "long" ? "LONG" : "SHORT"} · ${pair(doc.symbol)} · SMC 4H</i>`;
       const notify = async (text: string) => {
         if (doc.telegramMessageId && telegramActive()) {
-          await sendTelegramMessage(`${text}\n${head}`, { replyTo: doc.telegramMessageId });
+          await sendTelegramMessage(`${text}\n${head}`, { replyTo: doc.telegramMessageId, topic: marketTopic(doc.marketType) });
         }
       };
 
