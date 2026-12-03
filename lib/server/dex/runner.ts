@@ -13,7 +13,7 @@
 import { env } from "../config/env";
 import { DexSignal } from "../models/DexSignal";
 import { DexWatch } from "../models/DexWatch";
-import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
+import { isTelegramConfigured, messageLink, sendResultPost, sendTelegramMessage, sendTelegramPhoto, targetChatId } from "../services/telegram.service";
 import { mapLimit } from "../signal-engine/data/live";
 import { RateLimitError } from "../signal-engine/providers/runtime";
 import { analyzeEntry } from "./analysis";
@@ -30,7 +30,7 @@ import { flowCheck } from "./strategies/flow";
 import { evaluateMigrationFlush, migrationPrefilter } from "./strategies/migration";
 import { evaluateNewLaunch } from "./strategies/new-launch";
 import { evaluateTrendMomentum, trendPrefilter } from "./strategies/trend-momentum";
-import { formatDexSignal, formatDexUpdate } from "./telegram-format";
+import { formatDexResultPost, formatDexSignal, formatDexUpdate } from "./telegram-format";
 import { DEX_ACTIVE_STATUSES, type Candle, type DexDetection, type DexPair, type DexSafety, type DexStrategyId, type EntryPlan } from "./types";
 import { discoverMints, type Discovery } from "./universe";
 
@@ -139,6 +139,17 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
         const isLast = ev === u.events[u.events.length - 1];
         const text = formatDexUpdate(sig.symbol, ev, eventPrice(ev), isLast ? u : { resultPct: null, resultR: null });
         await sendTelegramMessage(text, { replyTo: sig.telegramMessageId, ...dexTarget() }).catch((e) => result.errors.push(`tg update ${sig.symbol}: ${String(e)}`));
+        const tp1Move = ev === "tp1" && sig.entry > 0 ? ((sig.tp1 - sig.entry) / sig.entry) * 100 : null;
+        const post = formatDexResultPost(
+          sig.symbol,
+          sig.strategy as DexStrategyId,
+          ev,
+          eventPrice(ev),
+          isLast ? u : { resultPct: null, resultR: null },
+          tp1Move,
+          messageLink(targetChatId(dexTarget()), sig.telegramMessageId),
+        );
+        if (post) await sendResultPost(post);
       }
     }
   }

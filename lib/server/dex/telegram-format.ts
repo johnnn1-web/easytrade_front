@@ -93,3 +93,32 @@ export function formatDexUpdate(
   const r = result.resultR === null ? "" : ` (${result.resultR >= 0 ? "+" : "−"}${Math.abs(result.resultR).toFixed(2)}R)`;
   return `${head}\nNatija: <b>${signedPct(result.resultPct)}</b>${r}`;
 }
+
+/** DEX events that count as a success: TP hit, or a final close in profit. */
+export function isDexSuccess(event: DexStatus | "filled", resultPct: number | null): boolean {
+  if (event === "tp1" || event === "tp2") return true;
+  return (event === "trail" || event === "be" || event === "timeout") && resultPct !== null && resultPct > 0;
+}
+
+/** Post for the "✅ Natijalar" topic. `link` = the original DEX signal message. */
+export function formatDexResultPost(
+  symbol: string,
+  strategy: DexDetection["strategy"],
+  event: DexStatus | "filled",
+  price: number,
+  result: { resultPct: number | null; resultR: number | null },
+  tp1MovePct: number | null,
+  link: string | null,
+): string | null {
+  if (!isDexSuccess(event, result.resultPct)) return null;
+  const r = result.resultR === null ? "" : ` (${result.resultR >= 0 ? "+" : "−"}${Math.abs(result.resultR).toFixed(2)}R)`;
+  const head =
+    event === "tp1"
+      ? `🎯 <b>TP1</b>${tp1MovePct !== null ? ` · ${signedPct(tp1MovePct)}` : ""} — yarmi yopildi, qolgani trailing`
+      : event === "tp2"
+        ? `🎯🎯 <b>TP2</b> — to'liq yopildi · <b>${signedPct(result.resultPct ?? 0)}</b>${r}`
+        : `🏁 <b>Foyda bilan yopildi</b> · <b>${signedPct(result.resultPct ?? 0)}</b>${r}`;
+  const lines = [`✅ <b>$${esc(symbol)}</b> · DEX (Solana)`, `${head} @ ${fmtTokenPrice(price)}`, `<i>${STRATEGY_TITLE[strategy] ?? strategy}</i>`];
+  if (link) lines.push(`<a href="${link}">Signalni ko'rish →</a>`);
+  return lines.join("\n");
+}

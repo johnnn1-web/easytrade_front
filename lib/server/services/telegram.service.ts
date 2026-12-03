@@ -10,7 +10,7 @@ const TELEGRAM_API = "https://api.telegram.org";
  * (it must be an admin with "Manage topics"). Thread ids are kept in Mongo (`TelegramTopic`) so they survive
  * cold starts; TELEGRAM_TOPIC_<KEY>_ID env values override them.
  */
-export type TelegramTopic = "futures" | "spot" | "dex";
+export type TelegramTopic = "futures" | "spot" | "dex" | "results" | "news";
 
 export const TELEGRAM_TOPICS: Record<TelegramTopic, { name: string; color: number; intro: string }> = {
   futures: {
@@ -27,6 +27,16 @@ export const TELEGRAM_TOPICS: Record<TelegramTopic, { name: string; color: numbe
     name: "🟣 DEX",
     color: 0xcb86db,
     intro: "🟣 <b>DEX signallari (Solana)</b>\nNew Launch, Trend, First Pullback, Migration va Accumulation Breakout signallari shu yerda.",
+  },
+  results: {
+    name: "✅ Natijalar",
+    color: 0xffd67e,
+    intro: "✅ <b>Muvaffaqiyatli natijalar</b>\nFutures va DEX signallaridan TP urilganlar va foyda bilan yopilganlar shu yerda — har birida asl signalga havola.",
+  },
+  news: {
+    name: "📰 Yangiliklar",
+    color: 0xff93b2,
+    intro: "📰 <b>Bozor yangiliklari</b>\nMuhim kripto yangiliklari (CoinDesk, Cointelegraph, The Block, Decrypt), Binance listing / delisting va makro voqealar (FED, CPI) oldidan eslatma. Har birida bozor holati va ehtimoliy ta'sir — faqat ma'lumot, signal emas.",
   },
 };
 
@@ -72,6 +82,8 @@ const ENV_TOPIC_ID: Record<TelegramTopic, () => number | undefined> = {
   futures: () => env.TELEGRAM_TOPIC_FUTURES_ID,
   spot: () => env.TELEGRAM_TOPIC_SPOT_ID,
   dex: () => env.TELEGRAM_TOPIC_DEX_ID,
+  results: () => env.TELEGRAM_TOPIC_RESULTS_ID,
+  news: () => env.TELEGRAM_TOPIC_NEWS_ID,
 };
 
 /** chatId:topic → thread id (null = could not be created; retried after `failedUntil`). */
@@ -208,6 +220,26 @@ export async function setupTelegramTopics(opts: { intro?: boolean } = {}): Promi
     }
   }
   return out;
+}
+
+/** Link to a message in a supergroup (-100…) or a public "@channel"; null when it cannot be built. */
+export function messageLink(chatId: string | null | undefined, messageId: number | null | undefined): string | null {
+  if (!chatId || !messageId) return null;
+  if (chatId.startsWith("@")) return `https://t.me/${chatId.slice(1)}/${messageId}`;
+  if (chatId.startsWith("-100")) return `https://t.me/c/${chatId.slice(4)}/${messageId}`;
+  return null;
+}
+
+/** Chat a target resolves to (DEX may use its own chat). */
+export const targetChatId = (t: TelegramTarget = {}): string | undefined => chatOf(t);
+
+/**
+ * A success (TP hit / profitable close) copied into the "✅ Natijalar" topic of the main group.
+ * Only when topics are on — otherwise the reply under the signal is the only message. Never throws.
+ */
+export async function sendResultPost(text: string): Promise<void> {
+  if (!env.TELEGRAM_TOPICS_ENABLED || !isTelegramConfigured()) return;
+  await sendTelegramMessage(text, { topic: "results" }).catch((e: unknown) => console.error("results topic:", e));
 }
 
 /** Binance market → signal topic. */

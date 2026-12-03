@@ -13,7 +13,7 @@ import mongoose from "mongoose";
 import { env } from "../config/env";
 import { EngineSignal, type EngineSignalDoc } from "../models/EngineSignal";
 import { getKlinesRange } from "../services/binance.service";
-import { isTelegramConfigured, sendTelegramMessage, sendTelegramPhoto } from "../services/telegram.service";
+import { isTelegramConfigured, messageLink, sendResultPost, sendTelegramMessage, sendTelegramPhoto, targetChatId } from "../services/telegram.service";
 import { buildEngineSignalChart } from "./chart";
 import { SignalBook, applyDecisions, rawKey } from "./book";
 import { ENGINE_CONFIG, isSilentGroup, type EngineConfig, type StrategyName } from "./config";
@@ -31,7 +31,7 @@ import { ProviderRun } from "./providers/runtime";
 import { decide, evaluateSymbol } from "./pipeline";
 import { runRiskLive, type LiveRiskResult } from "./risk/live";
 import { liveConfig } from "./settings";
-import { formatEntryCore, formatEntryWhy, formatGroup, formatUpdate, formatUpgrade, strategyList, visibleLength } from "./telegram-format";
+import { formatEntryCore, formatEntryWhy, formatGroup, formatResultPost, formatUpdate, formatUpgrade, strategyList, visibleLength } from "./telegram-format";
 import type { BookEntry, Decision, Direction, Grade, Invalidation, SignalKind } from "./types";
 
 export interface EngineRunResult {
@@ -398,6 +398,16 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
         for (const event of events) {
           const text = formatUpdate(event, { symbol: doc.symbol, direction: doc.direction, plan, state, tp1ClosePct: cfg.lifecycle.tp1ClosePct });
           if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId, topic: "futures" });
+          const post = formatResultPost(event, {
+            symbol: doc.symbol,
+            direction: doc.direction,
+            plan,
+            state,
+            tp1ClosePct: cfg.lifecycle.tp1ClosePct,
+            strategy: doc.primaryStrategy,
+            link: messageLink(targetChatId(), doc.telegramMessageId),
+          });
+          if (post) await sendResultPost(post);
         }
       }
     } catch (error) {

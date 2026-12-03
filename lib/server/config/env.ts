@@ -67,6 +67,14 @@ const envSchema = z.object({
   TELEGRAM_TOPIC_FUTURES_ID: z.coerce.number().int().positive().optional(),
   TELEGRAM_TOPIC_SPOT_ID: z.coerce.number().int().positive().optional(),
   TELEGRAM_TOPIC_DEX_ID: z.coerce.number().int().positive().optional(),
+  /** "✅ Natijalar" topic: TP hits and profitable closes of Futures (engine v2) and DEX signals. */
+  TELEGRAM_TOPIC_RESULTS_ID: z.coerce.number().int().positive().optional(),
+  /** "📰 Yangiliklar" topic (crypto news, Binance listings, macro reminders). */
+  TELEGRAM_TOPIC_NEWS_ID: z.coerce.number().int().positive().optional(),
+  /** News reader (`lib/server/news`), run from the engine cron every 5 minutes. */
+  NEWS_ENABLED: boolFromEnv(true),
+  /** News → Telegram. "false" = only stored in the DB. */
+  NEWS_TELEGRAM_ENABLED: boolFromEnv(true),
   /** /api/signals/run ni himoyalaydi: `Authorization: Bearer <CRON_SECRET>`. */
   CRON_SECRET: z.string().min(16).optional(),
   /** true bo'lsa yangi foydalanuvchilar ro'yxatdan o'ta oladi (default: faqat birinchisi). */

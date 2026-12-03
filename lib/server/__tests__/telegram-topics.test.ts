@@ -86,10 +86,10 @@ describe("telegram topics", () => {
     expect(calls).toHaveLength(1); // only the successful send was recorded by the base mock
   });
 
-  it("setup creates all three topics and posts an intro into each new one", async () => {
+  it("setup creates every topic and posts an intro into each new one", async () => {
     const { mod, calls } = load({ TELEGRAM_TOPICS_ENABLED: "true" });
     const r = await mod.setupTelegramTopics();
-    expect(Object.values(r).map((t) => t.created)).toEqual([true, true, true]);
-    expect(calls.filter((c) => c.method === "sendMessage").map((c) => c.body.message_thread_id)).toEqual([100, 101, 102]);
+    expect(Object.values(r).map((t) => t.created)).toEqual([true, true, true, true, true]);
+    expect(calls.filter((c) => c.method === "sendMessage").map((c) => c.body.message_thread_id)).toEqual([100, 101, 102, 103, 104]);
   });
 });

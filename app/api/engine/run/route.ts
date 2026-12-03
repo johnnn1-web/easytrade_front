@@ -3,6 +3,7 @@ import { ensureDatabaseConnected } from "@/lib/server/config/db";
 import { env } from "@/lib/server/config/env";
 import { authorizeCronOrUser } from "@/lib/server/http/cron-auth";
 import { handleRouteError } from "@/lib/server/http/errors";
+import { newsDue, runNewsCycle } from "@/lib/server/news/runner";
 import { runEngineCycle } from "@/lib/server/signal-engine/runner";
 import { AppError } from "@/lib/server/utils/AppError";
 
@@ -17,7 +18,12 @@ async function handle(request: NextRequest): Promise<Response> {
     if (!(await ensureDatabaseConnected())) {
       throw new AppError("Ma'lumotlar bazasi ulanmagan", 503);
     }
-    return Response.json(await runEngineCycle());
+    const engine = await runEngineCycle();
+    // News piggybacks on this every-minute cron (every 5th minute); a news failure never fails the engine run.
+    const news = newsDue()
+      ? await runNewsCycle().catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }))
+      : undefined;
+    return Response.json(news ? { ...engine, news } : engine);
   } catch (error) {
     return handleRouteError(error);
   }

@@ -143,3 +143,30 @@ export function formatUpdate(event: LifecycleEvent, ctx: UpdateContext): string 
   }
   return text && `${text}\n<i>${ctx.direction === "long" ? "LONG" : "SHORT"} · ${esc(ctx.symbol)}</i>`;
 }
+
+/** Events that count as a success for the "✅ Natijalar" topic: a target hit, or a final close in profit. */
+export function isSuccessEvent(event: LifecycleEvent, resultR: number | null): boolean {
+  if (event === "tp1" || event === "tp2") return true;
+  return (event === "trail" || event === "be" || event === "timeout") && resultR !== null && resultR > 0;
+}
+
+/** Post for the results topic (one success event of one signal). `link` = the original signal message. */
+export function formatResultPost(event: LifecycleEvent, ctx: UpdateContext & { strategy: string; link: string | null }): string | null {
+  if (!isSuccessEvent(event, ctx.state.resultR)) return null;
+  const r = ctx.state.resultR;
+  const t1 = tp1R(ctx);
+  const head =
+    event === "tp1"
+      ? `🎯 <b>TP1</b>${t1 !== null ? ` · ${fmtR(t1)}` : ""} — ${Math.round(ctx.tp1ClosePct * 100)}% yopildi, stop BE`
+      : event === "tp2"
+        ? `🎯🎯 <b>TP2</b> — to'liq yopildi${r !== null ? ` · <b>${fmtR(r)}</b>` : ""}`
+        : `🏁 <b>Foyda bilan yopildi</b>${r !== null ? ` · <b>${fmtR(r)}</b>` : ""}`;
+  const label = STRATEGY_LABELS[ctx.strategy as StrategyName] ?? ctx.strategy;
+  const lines = [
+    `✅ <b>${esc(ctx.symbol)}</b> ${ctx.direction === "long" ? "LONG" : "SHORT"} · Futures`,
+    head,
+    `<i>${esc(label)}</i>`,
+  ];
+  if (ctx.link) lines.push(`<a href="${ctx.link}">Signalni ko'rish →</a>`);
+  return lines.join("\n");
+}
