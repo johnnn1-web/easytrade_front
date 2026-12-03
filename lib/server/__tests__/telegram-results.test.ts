@@ -44,3 +44,4 @@ describe("results topic", () => {
     expect(messageLink("-1005912345678", null)).toBeNull();
   });
 });
+

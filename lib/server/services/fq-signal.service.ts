@@ -6,13 +6,14 @@ import { calculateEMA } from "./indicators.service";
 import { runFqScan } from "./fq-scanner.service";
 import { FQ_PROFILES, type FqProfile, type FqStrategyId } from "./fq.strategy.service";
 import { evaluateSignalOutcome, SIGNAL_MAX_BARS } from "./fq-strategy/outcome";
+import { buildResultPost } from "./fq-strategy/result-post";
 import { runMomentumRebalance } from "./momentum.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows } from "./signal-quality.service";
 import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
 import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS, runCheckerSignals } from "./signal-checker/telegram";
 import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, runMtfSignals, updatePendingMtf } from "./mtf-strategy/signals";
-import { isTelegramConfigured, marketTopic, sendTelegramMessage, sendTelegramPhoto } from "./telegram.service";
+import { isTelegramConfigured, marketTopic, messageLink, sendResultPost, sendTelegramMessage, sendTelegramPhoto, targetChatId } from "./telegram.service";
 import type {
   FqScanCoin,
   SignalRecord,
@@ -170,20 +171,23 @@ const STATUS_MESSAGES: Partial<Record<SignalStatus, (r: number) => string>> = {
   expired: (r) => `⌛ <b>Muddat o'tdi</b> — yopilmadi, hozirgi natija ${r >= 0 ? "+" : ""}${r.toFixed(2)}R`,
 };
 
+function strategyLabel(strategy: string | null | undefined): string {
+  return strategy === "smc_4h"
+    ? "SMC 4H"
+    : strategy === "smc_5m"
+      ? "SMC 5M"
+      : strategy === "smc_mtf"
+        ? MTF_LABEL
+        : (FQ_PROFILES[(strategy ?? "fq_v3") as FqStrategyId]?.label ?? String(strategy));
+}
+
 function buildStatusMessage(doc: FqSignalDoc, status: SignalStatus, resultR: number | null): string | null {
   const builder = STATUS_MESSAGES[status];
   if (!builder) return null;
-  const label =
-    doc.strategy === "smc_4h"
-        ? "SMC 4H"
-        : doc.strategy === "smc_5m"
-          ? "SMC 5M"
-          : doc.strategy === "smc_mtf"
-            ? MTF_LABEL
-          : FQ_PROFILES[(doc.strategy ?? "fq_v3") as FqStrategyId].label;
-  const head = `${doc.side === "long" ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(doc.symbol))} · ${escapeHtml(label)}`;
+  const head = `${doc.side === "long" ? "LONG" : "SHORT"} · ${escapeHtml(pairLabel(doc.symbol))} · ${escapeHtml(strategyLabel(doc.strategy))}`;
   return `${builder(resultR ?? 0)}\n<i>${head}</i>`;
 }
+
 
 // ───────────── Signal sikli ─────────────
 
@@ -258,6 +262,9 @@ async function updateOpenSignals(errors: string[]): Promise<number> {
         for (const status of statuses) {
           const text = buildStatusMessage(doc, status, outcome.resultR);
           if (text) await sendTelegramMessage(text, { replyTo: doc.telegramMessageId, topic: marketTopic(doc.marketType) });
+          // TP1 in a combined update is +1R on its own; the final status carries the total.
+          const post = buildResultPost(doc, strategyLabel(doc.strategy), status, status === "tp1" ? 1 : outcome.resultR, messageLink(targetChatId(), doc.telegramMessageId));
+          if (post) await sendResultPost(post);
         }
       }
     } catch (error) {
