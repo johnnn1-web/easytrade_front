@@ -3,6 +3,7 @@ import type { Strategy } from "../types";
 import { breakoutRetest } from "./breakout-retest";
 import { fundingSqueeze } from "./funding-squeeze";
 import { liquiditySweep } from "./liquidity-sweep";
+import { momentumContinuation } from "./momentum-continuation";
 import { prePump } from "./pre-pump";
 import { relativeStrength } from "./relative-strength";
 import { sessionBreakout } from "./session-breakout";
@@ -17,4 +18,5 @@ export const STRATEGIES: Record<StrategyName, Strategy> = {
   breakout_retest: breakoutRetest,
   session_breakout: sessionBreakout,
   relative_strength: relativeStrength,
+  momentum_continuation: momentumContinuation,
 };

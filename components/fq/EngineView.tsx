@@ -21,6 +21,7 @@ const STRATEGY_LABEL: Record<EngineStrategyId, string> = {
   breakout_retest: "Breakout Retest",
   session_breakout: "Session Breakout",
   relative_strength: "Relative Strength",
+  momentum_continuation: "Momentum Continuation",
 };
 
 const DAY_OPTIONS = [

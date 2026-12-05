@@ -21,7 +21,9 @@ export type StrategyName =
   | "breakout_retest"
   // ── added Nov 2026 (isNew: true in their config blocks) ──
   | "session_breakout"
-  | "relative_strength";
+  | "relative_strength"
+  // ── added Dec 2026 ──
+  | "momentum_continuation";
 
 export type Regime = "TREND" | "RANGE" | "HIGH_VOL";
 
@@ -33,6 +35,7 @@ export const STRATEGY_LABELS: Record<StrategyName, string> = {
   breakout_retest: "Breakout Retest",
   session_breakout: "Session Breakout",
   relative_strength: "Relative Strength",
+  momentum_continuation: "Momentum Continuation",
 };
 
 /** Strategy config fields every block may have (old blocks omit the optional ones). */
@@ -106,9 +109,9 @@ export const ENGINE_CONFIG = {
   /** Which strategies may run in each regime. A strategy also needs `enabled: true` below. */
   routing: {
     // Old strategies first (unchanged), new ones appended.
-    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout", "relative_strength"],
+    TREND: ["trend_pullback", "breakout_retest", "funding_squeeze", "pre_pump", "session_breakout", "relative_strength", "momentum_continuation"],
     RANGE: ["liquidity_sweep", "pre_pump", "funding_squeeze", "session_breakout", "relative_strength"],
-    HIGH_VOL: ["liquidity_sweep", "funding_squeeze", "relative_strength"],
+    HIGH_VOL: ["liquidity_sweep", "funding_squeeze", "relative_strength", "momentum_continuation"],
   } as Record<Regime, StrategyName[]>,
 
   /** Rules for strategies marked `isNew: true`. */
@@ -357,6 +360,46 @@ export const ENGINE_CONFIG = {
       rsBonusPerPct: 2,
       rsBonusMax: 10,
     },
+    momentum_continuation: {
+      enabled: true,
+      isNew: true,
+      /** Silent until the backtest + a few live weeks prove it (DB + stats only). */
+      telegram: false,
+      maxPerSymbolPerDay: 2,
+      /** Flag length (15m bars between the impulse extreme and the trigger bar). */
+      flagMinBars: 3,
+      flagMaxBars: 12,
+      /** Impulse start is searched this many 15m bars before the impulse extreme. */
+      impulseMaxBars: 16,
+      /** Impulse height ≥ this × ATR(14, 1H). */
+      impulseAtr1h: 2.5,
+      /** Flag retrace of the impulse (frac). Shallow only: pullback study Dec 2 (< 0.52 = only stable edge). */
+      minDepth: 0.15,
+      maxDepth: 0.5,
+      /** Flag avg volume ≤ this × impulse avg volume (quiet flag). */
+      maxFlagVolRatio: 0.8,
+      /** Trigger bar volume ≥ this × flag avg volume. */
+      triggerVolMult: 1.2,
+      /** BTC 1H return over btcHours must point the same way (alts only). */
+      btcFilter: true,
+      btcHours: 4,
+      /** Entry zone: close → close ± entryZoneAtr × ATR(15m). */
+      entryZoneAtr: 0.3,
+      /** SL = flag extreme ± slBufferAtr × ATR(15m), at least minSlAtr × ATR(15m) from the entry midpoint. */
+      slBufferAtr: 0.15,
+      minSlAtr: 0.7,
+      /** Skip when risk > this × impulse height (stop too wide after a deep flag). */
+      maxRiskImpulseFrac: 0.6,
+      tp1R: 1,
+      /** TP2 = measured move (impulse × mult beyond the broken level), at least tp2MinR. */
+      tp2ImpulseMult: 1,
+      tp2MinR: 2,
+      baseConfidence: 55,
+      impulseBonusPerAtr: 3,
+      impulseBonusMax: 10,
+      shallowDepth: 0.33,
+      shallowBonus: 5,
+    },
   },
 
   /** Generic entry zone for trigger-candle strategies: close → close ∓ this × ATR(15m) (a limit zone, not a market order). */
@@ -465,7 +508,7 @@ export const ENGINE_CONFIG = {
       /** Opposing wall between entry and entry + wallAheadAtr × ATR(15m) in the trade direction (breakout-type strategies). */
       wallAheadAtr: 1,
       wallAheadPts: -6,
-      breakoutStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      breakoutStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump", "momentum_continuation"] as string[],
       /** Supporting wall within wallBehindAtr × ATR(15m) below a long's zone (above a short's). Persisting walls only. */
       wallBehindAtr: 0.5,
       wallBehindPts: 4,
@@ -488,7 +531,7 @@ export const ENGINE_CONFIG = {
       /** Any strategy: − points when joining a crowd that is extreme on the SAME side. */
       crowdWithPts: -3,
       /** Momentum (breakout-type) strategies: + points when taker flow is extreme in the trade direction. */
-      momentumStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump"] as string[],
+      momentumStrategies: ["breakout_retest", "session_breakout", "relative_strength", "pre_pump", "momentum_continuation"] as string[],
       takerWithPts: 3,
     },
 

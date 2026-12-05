@@ -26,7 +26,8 @@ export type EngineStrategyId =
   | "liquidity_sweep"
   | "breakout_retest"
   | "session_breakout"
-  | "relative_strength";
+  | "relative_strength"
+  | "momentum_continuation";
 
 export interface EngineStrategySummary {
   signals: number;

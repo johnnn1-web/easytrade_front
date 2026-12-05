@@ -82,6 +82,12 @@ export function strategyWhy(sig: Signal): string {
         ? `${name}: BTC${btc !== null ? ` ${signed(btc)}%` : ""} tushganda ham coin undan${rs !== null ? ` ${signed(rs)}%` : ""} kuchli turdi (4h); BTC barqarorlashdi va coin range yuqorisini buzdi.`
         : `${name}: BTC${btc !== null ? ` ${signed(btc)}%` : ""} o'sganda ham coin undan${rs !== null ? ` ${fx(Math.abs(rs))}%` : ""} kuchsiz qoldi (4h); BTC rad etildi va coin range pastini buzdi.`;
     }
+    case "momentum_continuation": {
+      const imp = num(f.mc_impulse_atr1h);
+      const depth = num(f.mc_depth);
+      const vol = num(f.mc_trigger_vol);
+      return `${name}: kuchli ${long ? "o'sish" : "tushish"} impulsi${imp !== null ? ` (${fx(imp)} ATR 1H)` : ""}, keyin sayoz flag${depth !== null ? ` (${fx(depth * 100, 0)}% qaytish)` : ""} va impuls ${long ? "yuqorisi" : "pasti"}${vol !== null ? ` hajm ${fx(vol)}x bilan` : ""} buzildi — harakat davom etishi kutilmoqda.`;
+    }
     default:
       return `${name}: ${sig.reasons.slice(0, 2).join(", ")}`;
   }
