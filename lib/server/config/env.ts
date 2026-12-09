@@ -39,6 +39,10 @@ const envSchema = z.object({
   MTF_SIGNALS_ENABLED: boolFromEnv(true),
   /** Haftalik momentum savati (market-neutral, dushanba UTC). */
   MOMENTUM_SIGNALS_ENABLED: boolFromEnv(true),
+  /** Funding carry savati (market-neutral, har 3 kunda 00:15 UTC, PAPER). */
+  CARRY_SIGNALS_ENABLED: boolFromEnv(true),
+  /** Funding carry → Telegram (Futures topic). */
+  CARRY_TELEGRAM_ENABLED: boolFromEnv(true),
   /** Bozor rejimi filtri (BTC / TOTAL3 / BTC.D proxy) — strategiyaga mos bo'lmagan tomondagi signallar yuborilmaydi. */
   MARKET_REGIME_FILTER_ENABLED: boolFromEnv(true),
   /** Yuqori timeframe tasdig'i va SMC ehtimollik modeli (backtest bilan tanlangan). */
