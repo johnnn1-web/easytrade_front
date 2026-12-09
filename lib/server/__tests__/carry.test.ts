@@ -3,7 +3,7 @@ import { CARRY_CONFIG, buildCarryBasket, carryPeriodStart, carryResult, turnover
 const mk = (i: number, over: Partial<CarrySeries> = {}): CarrySeries => ({
   symbol: `C${String(i).padStart(2, "0")}USDT`,
   price: 10,
-  ageDays: 400,
+  ageDays: 1000,
   avgDollarVolume: 1_000_000 - i,
   fundingSum: i * 0.0001,
   ...over,
