@@ -41,8 +41,8 @@ const envSchema = z.object({
   MOMENTUM_SIGNALS_ENABLED: boolFromEnv(true),
   /** Funding carry savati (market-neutral, har 3 kunda 00:15 UTC, PAPER). */
   CARRY_SIGNALS_ENABLED: boolFromEnv(true),
-  /** Funding carry → Telegram (Futures topic). */
-  CARRY_TELEGRAM_ENABLED: boolFromEnv(true),
+  /** Funding carry → Telegram (Futures topic). Off since 2026-12-10: savat — oddiy "kir" signali emas; paper kuzatiladi. */
+  CARRY_TELEGRAM_ENABLED: boolFromEnv(false),
   /** Swing 4H breakout (14 kunlik high/low, SL 3 ATR, TP1 50% + 5 ATR trailing): har 4H yopilishida. */
   SWING_SIGNALS_ENABLED: boolFromEnv(true),
   /** Swing → Telegram (Futures topic; TP1/stop/yopilish — signalga javob). */

@@ -7,14 +7,13 @@ import { runFqScan } from "./fq-scanner.service";
 import { FQ_PROFILES, type FqProfile, type FqStrategyId } from "./fq.strategy.service";
 import { evaluateSignalOutcome, SIGNAL_MAX_BARS } from "./fq-strategy/outcome";
 import { buildResultPost } from "./fq-strategy/result-post";
-import { runMomentumRebalance } from "./momentum.service";
 import { runCarryRebalance } from "./carry.service";
 import { runSwingCycle } from "./swing.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows } from "./signal-quality.service";
 import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
-import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS, runCheckerSignals } from "./signal-checker/telegram";
-import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, runMtfSignals, updatePendingMtf } from "./mtf-strategy/signals";
+import { CHECKER_INTERVAL, CHECKER_INTERVAL_MS } from "./signal-checker/telegram";
+import { MTF_INTERVAL, MTF_INTERVAL_MS, MTF_LABEL, updatePendingMtf } from "./mtf-strategy/signals";
 import { isTelegramConfigured, marketTopic, messageLink, sendResultPost, sendTelegramMessage, sendTelegramPhoto, targetChatId } from "./telegram.service";
 import type {
   FqScanCoin,
@@ -367,19 +366,9 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
   const runs: { id: string; run: () => Promise<{ scanned: number; newSignals: number; sent: number }> }[] = [
     ...enabledFqProfiles().map((profile) => ({ id: profile.label, run: () => runFqSignals(profile, errors) })),
     ...(env.SMC_4H_SIGNALS_ENABLED ? [{ id: "SMC 4H", run: () => runSmcSignals(errors) }] : []),
-    ...(env.SMC_5M_SIGNALS_ENABLED ? [{ id: "SMC 5M", run: () => runCheckerSignals(errors) }] : []),
-    ...(env.MTF_SIGNALS_ENABLED ? [{ id: MTF_LABEL, run: () => runMtfSignals(errors) }] : []),
-    ...(env.MOMENTUM_SIGNALS_ENABLED
-      ? [
-          {
-            id: "Momentum",
-            run: async () => {
-              const r = await runMomentumRebalance();
-              return { scanned: 0, newSignals: r.rebalanced ? 1 : 0, sent: r.sent ? 1 : 0 };
-            },
-          },
-        ]
-      : []),
+    // 2026-12-10: faqat foyda berayotgan manbalar Telegramga yuboradi. Olib tashlandi (live 28.11–10.12):
+    // SMC 5M (0/3, −3R), SMC MTF (−3.4R), haftalik Momentum savati (backtest kuchsiz, savat — oddiy signal emas).
+    // Ochiq SMC/MTF signallari pastda (updatePending*) yopilguncha kuzatiladi.
     ...(env.CARRY_SIGNALS_ENABLED
       ? [
           {

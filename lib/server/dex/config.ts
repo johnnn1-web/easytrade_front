@@ -8,8 +8,9 @@ export const DEX_CONFIG = {
    * Silent strategies: still scanned, saved and paper-tracked on /dex, but never posted to Telegram
    * (entry, updates and result posts). Dec 9 2026 live: first_pullback 55 trades −22.5R,
    * trend_momentum 10 trades −16.7R → silenced; new_launch (+16R) keeps posting.
+   * Dec 10: migration 11 closed −6.0R, accumulation 1 closed −0.4R → silenced too (only new_launch posts).
    */
-  silentStrategies: new Set<string>(["first_pullback", "trend_momentum"]),
+  silentStrategies: new Set<string>(["first_pullback", "trend_momentum", "migration", "accumulation"]),
   /** Quote / wrapped tokens that are never scanned as a base token. */
   ignoreMints: new Set([
     "So11111111111111111111111111111111111111112", // WSOL

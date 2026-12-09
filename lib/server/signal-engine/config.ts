@@ -206,6 +206,8 @@ export const ENGINE_CONFIG = {
 
     funding_squeeze: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −0.8R (22 closed; last 7d −2.6R) on Telegram. Still tracked. */
+      telegram: false,
       /** Long (short-squeeze) setup: funding below this (frac). −0.0005 = −0.05%. */
       longFundingMax: -0.0005,
       /** Short (long-squeeze) setup: funding above this (frac). 0.0008 = +0.08%. */
@@ -257,6 +259,8 @@ export const ENGINE_CONFIG = {
 
     breakout_retest: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −6.3R (0/6 wins; backtest PF 0.38) on Telegram. Still tracked. */
+      telegram: false,
       /** Range = the `rangeBars` 15m bars before the breakout candle. */
       rangeBars: 20,
       /** Range height must be below this × ATR(15m). */
@@ -281,6 +285,8 @@ export const ENGINE_CONFIG = {
 
     session_breakout: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −0.4R (3 closed) on Telegram. Still tracked. */
+      telegram: false,
       isNew: true,
       /** One session signal per symbol per UTC day (London and NY together). */
       maxPerSymbolPerDay: 1,
@@ -328,6 +334,8 @@ export const ENGINE_CONFIG = {
 
     relative_strength: {
       enabled: true,
+      /** Silent since 2026-12-10 (user: "foydasizlarni olib tashla"): live 28.11–10.12 −0.4R (6 closed) on Telegram. Still tracked. */
+      telegram: false,
       isNew: true,
       /** RS = symbol return − BTC return (%), measured on 15m closes over these windows. */
       rsShortHours: 4,
