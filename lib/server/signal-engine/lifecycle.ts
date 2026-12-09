@@ -178,6 +178,12 @@ export function advanceLifecycle(
     };
 
     if (state.status === "open") {
+      // Early breakeven armed on an earlier candle → that stop replaces the initial one.
+      const early = state.stop !== null && s * (state.stop - plan.stopLoss) > 0 ? state.stop : null;
+      if (early !== null && s * (adverse - early) <= 0) {
+        close("be", c.closeTime, r(early));
+        break;
+      }
       if (s * (adverse - plan.stopLoss) <= 0) {
         close("sl", c.closeTime, r(plan.stopLoss)); // −1R for a fill at the limit; less after a better (gapped) fill
         break;
@@ -185,7 +191,7 @@ export function advanceLifecycle(
       if (s * (favorable - plan.tp1) >= 0) {
         state.status = "tp1";
         state.tp1At = c.closeTime;
-        state.stop = beStop;
+        state.stop = state.stop !== null && s * (state.stop - beStop) > 0 ? state.stop : beStop;
         state.extreme = favorable;
         events.push("tp1");
         if (s * (favorable - plan.tp2) >= 0) {
@@ -193,6 +199,10 @@ export function advanceLifecycle(
           break;
         }
         trail();
+      } else if (L.earlyBe.enabled && state.mfeR >= L.earlyBe.triggerR) {
+        // Arms after this candle's stop check (we don't know the intra-candle order of high and low).
+        const lock = fill + s * L.earlyBe.lockR * risk;
+        if (state.stop === null || s * (lock - state.stop) > 0) state.stop = lock;
       }
     } else if (state.status === "tp1" && c.closeTime > state.tp1At!) {
       if (state.stop === null || s * (state.stop - beStop) < 0) state.stop = beStop;

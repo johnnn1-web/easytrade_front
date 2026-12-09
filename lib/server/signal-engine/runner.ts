@@ -330,7 +330,7 @@ async function candlesFor(doc: EngineSignalDoc, plan: TradePlan, prev: TradeStat
 async function updateShadows(cfg: EngineConfig, now: number, errors: string[]): Promise<number> {
   if (!cfg.risk.shadow.enabled) return 0;
   const docs = await EngineSignal.find({
-    decision: "risk_blocked",
+    $and: [{ $or: [{ decision: "risk_blocked" }, { decision: "rejected_rr", note: /^quality:/ }] }],
     kind: "entry",
     stopLoss: { $ne: null },
     $or: [{ shadowStatus: null }, { shadowStatus: { $in: ["pending", "open", "tp1"] } }],

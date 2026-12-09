@@ -159,6 +159,17 @@ function buildGroup(ev: SymbolEvaluation, comps: Signal[], cfg: EngineConfig, ex
 }
 
 const RETRYABLE = new Set(["missed", "capped"]);
+
+/** Quality gate (cfg.quality): low confidence or a deep trend pullback → rejected (still shadow-tracked). */
+export function qualityGate(sig: Signal, fresh: readonly Signal[], cfg: EngineConfig): string | null {
+  const q = cfg.quality;
+  if (!q.enabled || sig.kind !== "entry") return null;
+  if (q.noDeepPullback && sig.strategy === "trend_pullback" && sig.factors.tp_deep === true)
+    return `quality: deep pullback (${String(sig.factors.tp_pb_depth)} of the impulse)`;
+  const confluence = fresh.some((o) => o !== sig && o.kind === "entry" && o.direction === sig.direction && o.strategy !== sig.strategy);
+  if (!confluence && sig.confidence < q.minConfidence) return `quality: confidence ${sig.confidence} < ${q.minConfidence}`;
+  return null;
+}
 const GRADE_ORDER = { A: 0, B: 1, C: 2 } as const;
 
 export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number, cfg: EngineConfig): Decision[] {
@@ -188,7 +199,7 @@ export function decide(evals: SymbolEvaluation[], book: SignalBook, now: number,
     for (const sig of fresh.filter((x) => x.kind === "entry")) {
       const rr = rewardRisk(sig);
       const cost = costInR(sig, cfg);
-      const gate = analystGate(sig, cfg);
+      const gate = analystGate(sig, cfg) ?? qualityGate(sig, fresh, cfg);
       if (gate) {
         push({ status: "rejected_rr", group: buildGroup(ev, [sig], cfg), note: gate }, isSeen(sig));
       } else if (typeof sig.factors.tgt_blocked_note === "string") {

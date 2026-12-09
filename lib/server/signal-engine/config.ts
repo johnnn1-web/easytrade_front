@@ -755,6 +755,20 @@ export const ENGINE_CONFIG = {
     gate: { enabled: true, minAlign: null as number | null, h1Against: true, chochWith4h: true, strategies: [] as string[] },
   },
 
+  // ───────────── Quality gate (2026-12-09) ─────────────
+  /**
+   * Hard filter on ENTRY signals after the analyst gate (status rejected_rr, note starts with "quality:").
+   * Rejected signals are still simulated in the background (shadowNetR) so the filter's cost stays visible.
+   *   minConfidence  reject when the final confidence is below this. Skipped when another strategy fires the same
+   *                  symbol + direction in the same cycle (confluence is the best grade: B +0.30R, PF 1.74).
+   *   noDeepPullback reject trend_pullback when tp_deep (pullback deeper than shape.deepFib of the impulse).
+   * 180d × CORE_20, post-hoc on 1712 trades (halves split by date):
+   *   confidence <60: −0.08R/trade, negative in both halves · tp_deep: −0.09R, worse in both halves
+   *   (also found independently on 2026-12-02: only shallow pullbacks have an edge)
+   *   Telegram strategies: +18R PF 1.03 DD 67R → +63R PF 1.26 DD 24R, halves −38/+56 → +6/+57.
+   */
+  quality: { enabled: true, minConfidence: 60, noDeepPullback: true },
+
   // ───────────── Dedup / cooldown ─────────────
   cooldown: {
     /** Same symbol + strategy + direction is silenced for this long after a signal. */
@@ -779,6 +793,14 @@ export const ENGINE_CONFIG = {
      * (status "timeout"). Aimed at "instant" losers that never move our way. `strategies` empty = all.
      */
     timeStop: { enabled: false, afterMin: 120, minMfeR: 0.5, strategies: [] as string[] },
+    /**
+     * Early breakeven (before TP1 only): once the trade has been `triggerR` in profit, the stop moves to
+     * entry + `lockR` (closes as "be"). Aimed at "gave back" losers (+1R, then the full stop).
+     * 2026-12-09 sweep (180d, CORE_20 + 12 OOS coins, quality gate on): HURTS — 0.8R −27R / 1.0R −13R on CORE_20,
+     * mixed on OOS. The trailing runner is where the profit comes from; keep off. (Also tested then: tp1ClosePct
+     * 0.3/0.7, trailAtrMult 1.0/2.5, maxHold 24h — all within noise or worse; nothing changed.)
+     */
+    earlyBe: { enabled: false, triggerR: 1, lockR: 0 },
     /** Max open/pending signals updated per run (Binance load). */
     maxUpdatesPerRun: 40,
   },
