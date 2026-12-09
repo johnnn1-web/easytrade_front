@@ -9,6 +9,7 @@ import { evaluateSignalOutcome, SIGNAL_MAX_BARS } from "./fq-strategy/outcome";
 import { buildResultPost } from "./fq-strategy/result-post";
 import { runMomentumRebalance } from "./momentum.service";
 import { runCarryRebalance } from "./carry.service";
+import { runSwingCycle } from "./swing.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows } from "./signal-quality.service";
 import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
@@ -386,6 +387,17 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
             run: async () => {
               const r = await runCarryRebalance();
               return { scanned: 0, newSignals: r.rebalanced ? 1 : 0, sent: r.sent ? 1 : 0 };
+            },
+          },
+        ]
+      : []),
+    ...(env.SWING_SIGNALS_ENABLED
+      ? [
+          {
+            id: "Swing 4H",
+            run: async () => {
+              const r = await runSwingCycle(errors);
+              return { scanned: r.scanned, newSignals: r.newSignals + r.updated, sent: r.sent };
             },
           },
         ]

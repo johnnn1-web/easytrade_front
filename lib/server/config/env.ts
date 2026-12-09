@@ -43,6 +43,10 @@ const envSchema = z.object({
   CARRY_SIGNALS_ENABLED: boolFromEnv(true),
   /** Funding carry → Telegram (Futures topic). */
   CARRY_TELEGRAM_ENABLED: boolFromEnv(true),
+  /** Swing 4H breakout (14 kunlik high/low, SL 3 ATR, TP1 50% + 5 ATR trailing): har 4H yopilishida. */
+  SWING_SIGNALS_ENABLED: boolFromEnv(true),
+  /** Swing → Telegram (Futures topic; TP1/stop/yopilish — signalga javob). */
+  SWING_TELEGRAM_ENABLED: boolFromEnv(true),
   /** Bozor rejimi filtri (BTC / TOTAL3 / BTC.D proxy) — strategiyaga mos bo'lmagan tomondagi signallar yuborilmaydi. */
   MARKET_REGIME_FILTER_ENABLED: boolFromEnv(true),
   /** Yuqori timeframe tasdig'i va SMC ehtimollik modeli (backtest bilan tanlangan). */
