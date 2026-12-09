@@ -134,7 +134,7 @@ async function updateActive(result: DexRunResult, now: Date): Promise<string[]> 
     await sig.save();
     if (u.events.length) result.updated++;
 
-    if (u.events.length && telegramOn()) {
+    if (u.events.length && telegramOn() && sig.telegramMessageId != null) {
       for (const ev of u.events) {
         const isLast = ev === u.events[u.events.length - 1];
         const text = formatDexUpdate(sig.symbol, ev, eventPrice(ev), isLast ? u : { resultPct: null, resultR: null });
@@ -593,7 +593,7 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
         features: { volume: pair.volume, priceChange: pair.priceChange, txns: pair.txns, marketCap: pair.marketCap, boosts: pair.boosts, score: det.score },
         history: [{ status: isZone ? "pending" : "open", at: now, price: pair.priceUsd, note: null }],
       });
-      if (telegramOn()) {
+      if (telegramOn() && !DEX_CONFIG.silentStrategies.has(det.strategy)) {
         const text = formatDexSignal(pair, det, plan, safety, t0);
         try {
           let messageId: number;
