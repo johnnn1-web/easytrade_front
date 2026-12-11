@@ -10,9 +10,14 @@ const TELEGRAM_API = "https://api.telegram.org";
  * (it must be an admin with "Manage topics"). Thread ids are kept in Mongo (`TelegramTopic`) so they survive
  * cold starts; TELEGRAM_TOPIC_<KEY>_ID env values override them.
  */
-export type TelegramTopic = "futures" | "spot" | "dex" | "results" | "news";
+export type TelegramTopic = "top" | "futures" | "spot" | "dex" | "results" | "news";
 
 export const TELEGRAM_TOPICS: Record<TelegramTopic, { name: string; color: number; intro: string }> = {
+  top: {
+    name: "⭐ Top signallar",
+    color: 0xffd67e,
+    intro: "⭐ <b>Top signallar</b>\nKuniga 1–3 ta eng kuchli signal: grafik, kirish / SL / TP va qisqa \"Nega\". Natija (TP / SL) shu signalga javob bo'lib keladi. Risk: har savdoda kapitalning 1%.",
+  },
   futures: {
     name: "📈 Futures",
     color: 0x6fb9f0,
@@ -79,6 +84,7 @@ async function callApi<T>(method: string, body: Record<string, unknown> | FormDa
 // ───────────── topics ─────────────
 
 const ENV_TOPIC_ID: Record<TelegramTopic, () => number | undefined> = {
+  top: () => env.TELEGRAM_TOPIC_TOP_ID,
   futures: () => env.TELEGRAM_TOPIC_FUTURES_ID,
   spot: () => env.TELEGRAM_TOPIC_SPOT_ID,
   dex: () => env.TELEGRAM_TOPIC_DEX_ID,

@@ -89,7 +89,7 @@ describe("telegram topics", () => {
   it("setup creates every topic and posts an intro into each new one", async () => {
     const { mod, calls } = load({ TELEGRAM_TOPICS_ENABLED: "true" });
     const r = await mod.setupTelegramTopics();
-    expect(Object.values(r).map((t) => t.created)).toEqual([true, true, true, true, true]);
-    expect(calls.filter((c) => c.method === "sendMessage").map((c) => c.body.message_thread_id)).toEqual([100, 101, 102, 103, 104]);
+    expect(Object.values(r).map((t) => t.created)).toEqual([true, true, true, true, true, true]);
+    expect(calls.filter((c) => c.method === "sendMessage").map((c) => c.body.message_thread_id)).toEqual([100, 101, 102, 103, 104, 105]);
   });
 });

@@ -9,6 +9,7 @@ import { evaluateSignalOutcome, SIGNAL_MAX_BARS } from "./fq-strategy/outcome";
 import { buildResultPost } from "./fq-strategy/result-post";
 import { runCarryRebalance } from "./carry.service";
 import { runSwingCycle } from "./swing.service";
+import { runTopCycle } from "./top.service";
 import { getRegimeGate } from "./market-regime.service";
 import { mtfAllows } from "./signal-quality.service";
 import { SMC_INTERVAL, SMC_INTERVAL_MS, runSmcSignals, updatePendingSmc } from "./smc.service";
@@ -419,6 +420,15 @@ export async function runSignalCycle(): Promise<SignalRunResult> {
     errors.push(`${MTF_LABEL} pending: ${error instanceof Error ? error.message : String(error)}`);
   }
   updated += await updateOpenSignals(errors);
+
+  // Oxirida: manbalar yangi signallarini yuborib, holatlarini yangilab bo'lgach — Top kurator.
+  try {
+    const top = await runTopCycle(errors);
+    sent += top.sent;
+    updated += top.updated;
+  } catch (error) {
+    errors.push(`Top: ${error instanceof Error ? error.message : String(error)}`);
+  }
 
   return {
     scanned,

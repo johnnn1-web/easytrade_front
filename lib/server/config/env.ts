@@ -47,6 +47,8 @@ const envSchema = z.object({
   SWING_SIGNALS_ENABLED: boolFromEnv(true),
   /** Swing → Telegram (Futures topic; TP1/stop/yopilish — signalga javob). */
   SWING_TELEGRAM_ENABLED: boolFromEnv(true),
+  /** "⭐ Top signallar": manbalardan kuniga 1–3 ta eng kuchlisi alohida topic'ga (grafik bilan). */
+  TOP_SIGNALS_ENABLED: boolFromEnv(true),
   /** Bozor rejimi filtri (BTC / TOTAL3 / BTC.D proxy) — strategiyaga mos bo'lmagan tomondagi signallar yuborilmaydi. */
   MARKET_REGIME_FILTER_ENABLED: boolFromEnv(true),
   /** Yuqori timeframe tasdig'i va SMC ehtimollik modeli (backtest bilan tanlangan). */
@@ -72,6 +74,7 @@ const envSchema = z.object({
    */
   TELEGRAM_TOPICS_ENABLED: boolFromEnv(false),
   /** Optional fixed topic ids (otherwise the bot's own, stored in Mongo). */
+  TELEGRAM_TOPIC_TOP_ID: z.coerce.number().int().positive().optional(),
   TELEGRAM_TOPIC_FUTURES_ID: z.coerce.number().int().positive().optional(),
   TELEGRAM_TOPIC_SPOT_ID: z.coerce.number().int().positive().optional(),
   TELEGRAM_TOPIC_DEX_ID: z.coerce.number().int().positive().optional(),
