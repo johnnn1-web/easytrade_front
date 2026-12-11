@@ -5,6 +5,11 @@
 export const DEX_CONFIG = {
   chain: "solana",
   /**
+   * Discovery (lists + candles + RugCheck) runs once per this many minutes; every other cron call only re-prices
+   * open paper trades. 2026-12-11: Vercel Hobby CPU budget — one discovery ≈ 0.2 s CPU, every minute ≈ 3–6 h/month.
+   */
+  scanEveryMin: 3,
+  /**
    * Silent strategies: still scanned, saved and paper-tracked on /dex, but never posted to Telegram
    * (entry, updates and result posts). Dec 9 2026 live: first_pullback 55 trades −22.5R,
    * trend_momentum 10 trades −16.7R → silenced; new_launch (+16R) keeps posting.

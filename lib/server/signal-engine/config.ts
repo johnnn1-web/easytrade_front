@@ -71,6 +71,14 @@ export function isSilentGroup(cfg: EngineConfig, strategies: readonly StrategyNa
 
 export const ENGINE_CONFIG = {
   // ───────────── Universe & data ─────────────
+  /**
+   * Cron cadence (2026-12-11, Vercel Hobby CPU budget): the full scan (data + strategies + decisions) runs once per
+   * `scanEveryMin` slot, `scanDelaySec` after the slot edge (strategies read only CLOSED 15m bars, so extra scans in
+   * the same slot found the same signals). Other calls only update open trades + shadows (light mode).
+   * Measured: one full scan ≈ 0.4 s CPU on a laptop (~1 s on Vercel), light mode is a few Mongo reads.
+   */
+  cycle: { scanEveryMin: 15, scanDelaySec: 2 },
+
   universe: {
     /** Minimum 24h quote volume in USD. Below this, pumps are easy to manipulate → symbol skipped. */
     minQuoteVolumeUsd: 20_000_000,

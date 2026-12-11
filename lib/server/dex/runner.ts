@@ -18,6 +18,7 @@ import { mapLimit } from "../signal-engine/data/live";
 import { RateLimitError } from "../signal-engine/providers/runtime";
 import { analyzeEntry } from "./analysis";
 import { buildDexSignalChart } from "./chart";
+import { claimSlot, cpuMs } from "../utils/cron-slot";
 import { DEX_CONFIG } from "./config";
 import { advanceTrade, riskPct, type LiveTrade } from "./lifecycle";
 import { getBestPairs, getPairsByAddress } from "./providers/dexscreener";
@@ -49,6 +50,10 @@ export interface DexPreview {
 export interface DexRunResult {
   dryRun: boolean;
   tookMs: number;
+  /** "scan" = discovery ran; "light" = only open paper trades re-priced (discovery already ran this slot). */
+  mode: "scan" | "light";
+  /** CPU ms spent in this run (Vercel budget). */
+  cpuMs: number;
   sources: Discovery["sources"] & { pf_graduates?: number | string; pf_older?: number | string };
   candidates: number;
   pairs: number;
@@ -337,10 +342,11 @@ async function accumulationStep(args: {
 export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexRunResult> {
   const dryRun = Boolean(opts.dryRun);
   const t0 = Date.now();
+  const cpu0 = cpuMs();
   const now = new Date(t0);
   const cfg = DEX_CONFIG;
   const result: DexRunResult = {
-    dryRun, tookMs: 0, sources: {} as Discovery["sources"], candidates: 0, pairs: 0, ohlcvFetched: 0, setups: 0,
+    dryRun, tookMs: 0, mode: "scan", cpuMs: 0, sources: {} as Discovery["sources"], candidates: 0, pairs: 0, ohlcvFetched: 0, setups: 0,
     safetyChecked: 0, safetyFailed: 0, sent: 0, sentSymbols: [], active: 0, updated: 0, closed: 0,
     watch: { size: 0, added: 0, dropped: 0, triggered: 0 }, rejections: {}, preview: [], errors: [],
   };
@@ -356,6 +362,9 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
     }
   }
   result.active = activeMints.length;
+  if (!dryRun && !(await claimSlot("dex-scan", cfg.scanEveryMin * 60_000, t0))) {
+    return { ...result, mode: "light", tookMs: Date.now() - t0, cpuMs: cpuMs() - cpu0 };
+  }
 
   // 2. Discovery (DexScreener/GeckoTerminal lists + pump.fun graduates) minus active / cooled-down mints
   const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -385,7 +394,7 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
   // The watch list lives in Mongo; a dry run neither reads nor writes it.
   const watches: WatchState[] = dryRun ? [] : await loadWatches(result);
   result.candidates = mints.length + gradPools.length + olderPools.length;
-  if (!result.candidates && !watches.length) return { ...result, tookMs: Date.now() - t0 };
+  if (!result.candidates && !watches.length) return { ...result, tookMs: Date.now() - t0, cpuMs: cpuMs() - cpu0 };
 
   // 3. Detection
   const [pairs, gradPairs, olderPairs] = await Promise.all([
@@ -620,5 +629,5 @@ export async function runDexCycle(opts: { dryRun?: boolean } = {}): Promise<DexR
     }
   }
 
-  return { ...result, tookMs: Date.now() - t0 };
+  return { ...result, tookMs: Date.now() - t0, cpuMs: cpuMs() - cpu0 };
 }

@@ -16,6 +16,7 @@ import { getKlinesRange } from "../services/binance.service";
 import { isTelegramConfigured, messageLink, sendResultPost, sendTelegramMessage, sendTelegramPhoto, targetChatId } from "../services/telegram.service";
 import { buildEngineSignalChart } from "./chart";
 import { SignalBook, applyDecisions, rawKey } from "./book";
+import { claimSlot, cpuMs } from "../utils/cron-slot";
 import { ENGINE_CONFIG, isSilentGroup, type EngineConfig, type StrategyName } from "./config";
 import { loadLiveMarketData, loadUniverse } from "./data/live";
 import { advanceLifecycle, initialState, isFinal, netR, type TradePlan, type TradeState } from "./lifecycle";
@@ -58,6 +59,10 @@ export interface EngineRunResult {
   errors: string[];
   ranAt: string;
   tookMs: number;
+  /** "scan" = full strategy run; "light" = only open trades + shadows (scan already ran this slot). */
+  mode: "scan" | "light";
+  /** CPU ms spent in this run (Vercel budget). */
+  cpuMs: number;
 }
 
 export function engineTelegramActive(): boolean {
@@ -419,9 +424,31 @@ async function updateActive(cfg: EngineConfig, now: number, errors: string[]): P
 
 // ───────────── cycle ─────────────
 
-export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now: number = Date.now()): Promise<EngineRunResult> {
+export async function runEngineCycle(
+  baseCfg: EngineConfig = ENGINE_CONFIG,
+  now: number = Date.now(),
+  opts: { forceScan?: boolean } = {},
+): Promise<EngineRunResult> {
   const started = Date.now();
+  const cpu0 = cpuMs();
   const errors: string[] = [];
+
+  // Light mode: the full scan already ran in this slot → only advance open trades and shadows.
+  const scanDue =
+    opts.forceScan ||
+    (await claimSlot("engine-scan", baseCfg.cycle.scanEveryMin * 60_000, now, baseCfg.cycle.scanDelaySec * 1000));
+  if (!scanDue) {
+    const updated = await updateActive(baseCfg, now, errors);
+    const shadowUpdated = await updateShadows(baseCfg, now, errors).catch((e: unknown) => {
+      errors.push(`shadow: ${e instanceof Error ? e.message : String(e)}`);
+      return 0;
+    });
+    return {
+      universe: 0, evaluated: 0, regimes: {}, rawSignals: 0, decisions: {}, sent: 0, telegram: engineTelegramActive(),
+      updated, risk: null, shadowUpdated, errors, ranAt: new Date(now).toISOString(), tookMs: Date.now() - started,
+      mode: "light", cpuMs: cpuMs() - cpu0,
+    };
+  }
   // Website strategy toggles (fail open to the config file).
   const cfg = await liveConfig(baseCfg).catch((e: unknown) => {
     errors.push(`settings: ${e instanceof Error ? e.message : String(e)}`);
@@ -543,5 +570,7 @@ export async function runEngineCycle(baseCfg: EngineConfig = ENGINE_CONFIG, now:
     errors,
     ranAt: new Date(now).toISOString(),
     tookMs: Date.now() - started,
+    mode: "scan",
+    cpuMs: cpuMs() - cpu0,
   };
 }
